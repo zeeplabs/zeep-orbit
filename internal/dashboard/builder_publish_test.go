@@ -1374,8 +1374,8 @@ func TestWriteTreeZipAndReadPublishTree_RejectUnsafeArchives(t *testing.T) {
 			}
 			fake := newBHFakeSandbox()
 			e := &BuilderHandler{sandbox: archiveOnlySandbox{Sandbox: fake, raw: raw}}
-			if _, err := e.readPublishTree(context.Background(), "s"); err == nil {
-				t.Error("readPublishTree accepted an unsafe archive")
+			if _, err := e.readTreeAt(context.Background(), "s", ""); err == nil {
+				t.Error("readTreeAt accepted an unsafe archive")
 			} else {
 				var te *publishTreeError
 				if !errors.As(err, &te) {
@@ -1403,7 +1403,7 @@ func TestReadPublishTree_KeepsTheExecutableBitAndSkipsExcluded(t *testing.T) {
 		tar.Header{Typeflag: tar.TypeDir, Name: "src/", Mode: 0o755},
 	)
 	h := &BuilderHandler{sandbox: archiveOnlySandbox{Sandbox: newBHFakeSandbox(), raw: raw}}
-	files, err := h.readPublishTree(context.Background(), "s")
+	files, err := h.readTreeAt(context.Background(), "s", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1417,10 +1417,48 @@ func TestReadPublishTree_KeepsTheExecutableBitAndSkipsExcluded(t *testing.T) {
 	}
 }
 
+// shaArchiveSandbox serves a different tree per requested commit ("" is HEAD)
+// and records the shas it was asked for.
+type shaArchiveSandbox struct {
+	sandbox.Sandbox
+	trees map[string][]byte
+	asked []string
+}
+
+func (s *shaArchiveSandbox) Archive(_ context.Context, _, sha string) (io.ReadCloser, error) {
+	s.asked = append(s.asked, sha)
+	raw, ok := s.trees[sha]
+	if !ok {
+		return nil, sandbox.ErrUnknownSession
+	}
+	return io.NopCloser(bytes.NewReader(raw)), nil
+}
+
+func TestReadTreeAt_ReadsANonHeadSha(t *testing.T) {
+	const old = "0123456789abcdef0123456789abcdef01234567"
+	sb := &shaArchiveSandbox{Sandbox: newBHFakeSandbox(), trees: map[string][]byte{
+		"":  bpubTar(t, tar.Header{Typeflag: tar.TypeReg, Name: "head.txt", Mode: 0o644}),
+		old: bpubTar(t, tar.Header{Typeflag: tar.TypeReg, Name: "old.txt", Mode: 0o644}),
+	}}
+	h := &BuilderHandler{sandbox: sb}
+
+	files, err := h.readTreeAt(context.Background(), "s", old)
+	if err != nil || len(files) != 1 || files[0].Path != "old.txt" {
+		t.Fatalf("at sha: files = %+v, err = %v", files, err)
+	}
+	files, err = h.readTreeAt(context.Background(), "s", "")
+	if err != nil || len(files) != 1 || files[0].Path != "head.txt" {
+		t.Fatalf("at HEAD: files = %+v, err = %v", files, err)
+	}
+	if len(sb.asked) != 2 || sb.asked[0] != old || sb.asked[1] != "" {
+		t.Errorf("shas asked = %q, want [%q \"\"]", sb.asked, old)
+	}
+}
+
 func TestReadPublishTree_EmptyTreeIsRefused(t *testing.T) {
 	raw := bpubTar(t, tar.Header{Typeflag: tar.TypeReg, Name: "node_modules/only.js", Mode: 0o644})
 	h := &BuilderHandler{sandbox: archiveOnlySandbox{Sandbox: newBHFakeSandbox(), raw: raw}}
-	if _, err := h.readPublishTree(context.Background(), "s"); err == nil {
+	if _, err := h.readTreeAt(context.Background(), "s", ""); err == nil {
 		t.Error("a tree with nothing publishable was accepted")
 	}
 }
