@@ -58,6 +58,8 @@ type Store interface {
 	GetRepo(ctx context.Context, sessionID string) (Repo, error)
 	RecordCommit(ctx context.Context, sessionID string, turnSeq int, localSHA, remoteSHA string) error
 	AdvanceSynced(ctx context.Context, sessionID, localSHA string) error
+	// SessionArchived: an archived session is never mirrored (Sync skips it).
+	SessionArchived(ctx context.Context, sessionID string) (bool, error)
 
 	// Failure model (sync.go). Reasons are fixed codes; see store.go.
 	SetState(ctx context.Context, sessionID, state, reason string) error

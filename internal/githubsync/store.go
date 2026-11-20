@@ -121,17 +121,46 @@ func scanRepo(row pgx.Row, extra ...any) (Repo, error) {
 // one (the existing row is left untouched, so a retry cannot rewrite where the
 // repository lives). An unknown session is an error (foreign key).
 func (s *PGStore) CreateRepo(ctx context.Context, sessionID, owner, name, htmlURL string) (bool, error) {
+	return s.CreateRepoWithState(ctx, sessionID, owner, name, htmlURL, StatePending, "")
+}
+
+// CreateRepoWithState inserts the row directly in the given state and reason,
+// in one statement, so a row that must not be picked up (a failed creation with
+// no repository on GitHub) is never visible as pending. state and reason are
+// validated like SetState: an allowed state and a fixed-code reason (or empty).
+// Same conflict semantics as CreateRepo: false means a row already existed and
+// was left untouched.
+func (s *PGStore) CreateRepoWithState(ctx context.Context, sessionID, owner, name, htmlURL, state, reason string) (bool, error) {
 	if owner == "" || name == "" {
 		return false, fmt.Errorf("%w: owner and name are required", ErrInvalidArgument)
 	}
+	if !validState(state) || !validReason(reason) {
+		return false, fmt.Errorf("%w: state or reason", ErrInvalidArgument)
+	}
 	tag, err := s.pool.Exec(ctx, `
-		INSERT INTO zeep_system.builder_repos (session_id, owner, name, html_url)
-		VALUES ($1, $2, $3, $4)
-		ON CONFLICT (session_id) DO NOTHING`, sessionID, owner, name, htmlURL)
+		INSERT INTO zeep_system.builder_repos (session_id, owner, name, html_url, state, reason)
+		VALUES ($1, $2, $3, $4, $5, $6)
+		ON CONFLICT (session_id) DO NOTHING`, sessionID, owner, name, htmlURL, state, reason)
 	if err != nil {
 		return false, fmt.Errorf("githubsync: create repo row: %w", err)
 	}
 	return tag.RowsAffected() == 1, nil
+}
+
+// SessionArchived reports whether the builder session is archived
+// (builder_sessions.status = 'archived'). ErrNotFound when the session does
+// not exist.
+func (s *PGStore) SessionArchived(ctx context.Context, sessionID string) (bool, error) {
+	var status string
+	err := s.pool.QueryRow(ctx,
+		`SELECT status FROM zeep_system.builder_sessions WHERE id = $1`, sessionID).Scan(&status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, ErrNotFound
+	}
+	if err != nil {
+		return false, fmt.Errorf("githubsync: read session status: %w", err)
+	}
+	return status == "archived", nil
 }
 
 // GetRepo loads the row of a session. ErrNotFound when it has none.
@@ -148,7 +177,7 @@ func (s *PGStore) GetRepo(ctx context.Context, sessionID string) (Repo, error) {
 }
 
 // Due lists up to limit repositories that need a mirror pass, oldest due
-// first: state pending, head_sha set and different from synced_sha, no active
+// first: state pending, session not archived, head_sha set and different from synced_sha, no active
 // turn (the worker is still writing the tree), next_attempt_at reached, and no
 // global rate-limit backoff in force. A session without a builder_repos row is
 // not visible here.
@@ -161,6 +190,7 @@ func (s *PGStore) Due(ctx context.Context, limit int) ([]DueRepo, error) {
 		FROM zeep_system.builder_repos r
 		JOIN zeep_system.builder_sessions s ON s.id = r.session_id
 		WHERE r.state = 'pending'
+		  AND s.status <> 'archived'
 		  AND s.head_sha <> ''
 		  AND s.head_sha <> r.synced_sha
 		  AND r.next_attempt_at <= now()

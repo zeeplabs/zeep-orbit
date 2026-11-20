@@ -107,10 +107,13 @@ type fakeStore struct {
 	repo       Repo
 	records    []CommitRecord
 	advances   []string
+	archived   bool
 	failRecord int // number of RecordCommit calls to fail before succeeding
 
 	global *time.Time // installation-wide backoff; share the pointer between stores to share it
 }
+
+func (s *fakeStore) SessionArchived(context.Context, string) (bool, error) { return s.archived, nil }
 
 func (s *fakeStore) GetRepo(context.Context, string) (Repo, error) { return s.repo, nil }
 

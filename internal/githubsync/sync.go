@@ -68,7 +68,7 @@ const (
 	OutcomeRateLimit Outcome = "rate_limited"
 	OutcomeFailed    Outcome = "failed"
 	OutcomeDiverged  Outcome = "diverged"
-	OutcomeSkipped   Outcome = "skipped" // state is failed/diverged/off: nothing done
+	OutcomeSkipped   Outcome = "skipped" // state is failed/diverged/off, or session archived: nothing done
 )
 
 // SyncResult reports a Sync pass. Reason is the fixed code now stored (empty on
@@ -134,6 +134,14 @@ func (e *Engine) Sync(ctx context.Context, sessionID string) (SyncResult, error)
 	switch repo.State {
 	case StatePending, StateSynced:
 	default:
+		return SyncResult{Outcome: OutcomeSkipped}, nil
+	}
+	// An archived session is frozen: no GitHub call, no state change.
+	archived, err := e.store.SessionArchived(ctx, sessionID)
+	if err != nil {
+		return SyncResult{}, err
+	}
+	if archived {
 		return SyncResult{Outcome: OutcomeSkipped}, nil
 	}
 

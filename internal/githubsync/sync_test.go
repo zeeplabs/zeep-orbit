@@ -456,3 +456,23 @@ func TestDefaultBackoff(t *testing.T) {
 		}
 	}
 }
+
+func TestSyncSkipsArchivedSessionWithoutGitHubCallOrStateChange(t *testing.T) {
+	e := newSyncEnv(t, twoTurns())
+	e.st.archived = true
+	before := e.st.repo
+
+	res := mustSync(t, e)
+	if res.Outcome != OutcomeSkipped {
+		t.Fatalf("outcome = %q, want skipped", res.Outcome)
+	}
+	if e.st.repo != before {
+		t.Errorf("state changed: %+v -> %+v", before, e.st.repo)
+	}
+	if len(e.st.records) != 0 || len(e.st.advances) != 0 {
+		t.Errorf("store written: records=%v advances=%v", e.st.records, e.st.advances)
+	}
+	if e.gh.refCreations != 0 || len(e.gh.branches) != 0 {
+		t.Errorf("GitHub touched: refCreations=%d branches=%v", e.gh.refCreations, e.gh.branches)
+	}
+}

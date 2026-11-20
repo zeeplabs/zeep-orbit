@@ -448,6 +448,75 @@ func TestCreateRepo_IsIdempotent(t *testing.T) {
 	}
 }
 
+func TestDue_ArchivedSessionIsSkipped(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	live := e.session(t, "h1", true)
+	archived := e.session(t, "h1", true)
+	if _, err := e.pool.Exec(ctx,
+		`UPDATE zeep_system.builder_sessions SET status = 'archived' WHERE id = $1`, archived); err != nil {
+		t.Fatalf("archive session: %v", err)
+	}
+	got := e.dueSet(t, live, archived)
+	if _, ok := got[live]; !ok {
+		t.Errorf("live session missing from Due: %v", keys(got))
+	}
+	if _, ok := got[archived]; ok {
+		t.Errorf("archived behind+pending session returned by Due")
+	}
+	if a, err := e.st.SessionArchived(ctx, archived); err != nil || !a {
+		t.Errorf("SessionArchived(archived) = %v, %v", a, err)
+	}
+	if a, err := e.st.SessionArchived(ctx, live); err != nil || a {
+		t.Errorf("SessionArchived(live) = %v, %v", a, err)
+	}
+	if _, err := e.st.SessionArchived(ctx, "00000000-0000-0000-0000-000000000000"); !errors.Is(err, githubsync.ErrNotFound) {
+		t.Errorf("unknown session err = %v, want ErrNotFound", err)
+	}
+}
+
+func TestCreateRepoWithState(t *testing.T) {
+	e := newEnv(t)
+	ctx := context.Background()
+	id := e.session(t, "h1", false)
+
+	created, err := e.st.CreateRepoWithState(ctx, id, "org", "failed-repo", "", githubsync.StateFailed, githubsync.ReasonPermission)
+	if err != nil || !created {
+		t.Fatalf("CreateRepoWithState created=%v err=%v", created, err)
+	}
+	r, err := e.st.GetRepo(ctx, id)
+	if err != nil || r.State != githubsync.StateFailed || r.Reason != githubsync.ReasonPermission || r.HTMLURL != "" {
+		t.Fatalf("row = %+v err=%v", r, err)
+	}
+	if got := e.dueSet(t, id); len(got) != 0 {
+		t.Errorf("failed row returned by Due")
+	}
+
+	// Idempotent: second call leaves the row untouched.
+	created, err = e.st.CreateRepoWithState(ctx, id, "o2", "n2", "u", githubsync.StatePending, "")
+	if err != nil || created {
+		t.Fatalf("second call created=%v err=%v", created, err)
+	}
+	if r2, _ := e.st.GetRepo(ctx, id); r2.State != githubsync.StateFailed || r2.Name != "failed-repo" {
+		t.Errorf("row rewritten: %+v", r2)
+	}
+
+	// Validation, on a session without a row.
+	id2 := e.session(t, "h1", false)
+	if _, err := e.st.CreateRepoWithState(ctx, id2, "org", "n", "", "bogus", ""); !errors.Is(err, githubsync.ErrInvalidArgument) {
+		t.Errorf("bogus state accepted: %v", err)
+	}
+	if _, err := e.st.CreateRepoWithState(ctx, id2, "org", "n", "", githubsync.StateFailed, "Raw upstream error: boom"); !errors.Is(err, githubsync.ErrInvalidArgument) {
+		t.Errorf("raw reason accepted: %v", err)
+	}
+	if _, err := e.st.CreateRepoWithState(ctx, id2, "", "n", "", githubsync.StateFailed, ""); !errors.Is(err, githubsync.ErrInvalidArgument) {
+		t.Errorf("empty owner accepted: %v", err)
+	}
+	if _, err := e.st.GetRepo(ctx, id2); !errors.Is(err, githubsync.ErrNotFound) {
+		t.Errorf("rejected call left a row: %v", err)
+	}
+}
+
 func keys(m map[string]githubsync.DueRepo) []string {
 	var out []string
 	for k := range m {
