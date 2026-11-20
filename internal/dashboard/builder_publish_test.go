@@ -59,6 +59,7 @@ type bpubGitHub struct {
 
 	// Switches.
 	failBlobs   bool // every blob answers 500 with a secret-looking message
+	failRepoGet bool // GET /repos/acme-org/{name} answers 500 with a secret-looking message
 	emptyRepo   bool // blobs answer 409 "empty" until the Contents API bootstrap ran
 	bootstrap   map[string]bool
 	archived    []string
@@ -169,6 +170,10 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 		return bpubJSON(http.StatusCreated, fmt.Sprintf(
 			`{"name":%q,"full_name":"acme-org/%s","html_url":"https://github.com/acme-org/%s","clone_url":"https://github.com/acme-org/%s.git","default_branch":"main","private":true}`,
 			name, name, name, name))
+	}
+
+	if g.failRepoGet && r.Method == http.MethodGet && strings.HasPrefix(p, "/repos/acme-org/") {
+		return bpubJSON(http.StatusInternalServerError, `{"message":"internal secret text from github"}`)
 	}
 
 	// /repos/acme-org/{repo}/...

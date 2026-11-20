@@ -58,6 +58,7 @@ var builderConfigRoutes = []builderRoute{
 	{http.MethodPut, "/dashboard/api/builder/prompt"},
 	{http.MethodGet, "/dashboard/api/builder/prompt/versions"},
 	{http.MethodGet, "/dashboard/api/builder/templates"},
+	{http.MethodGet, "/dashboard/api/builder/github/repo-name?title=x"},
 	{http.MethodPatch, "/dashboard/api/github/templates/" + bSID + "/builder"},
 }
 
@@ -399,3 +400,27 @@ func TestLogMiddleware_BuilderPathsNeverLogBodiesOrPreviewToken(t *testing.T) {
 }
 
 func zapNop() *zap.Logger { return zap.NewNop() }
+
+// The repo-name route can cost a GitHub request per call, so it shares the AI
+// limiter (30/min per user) with the other builder mutations: the 31st call in
+// the minute is a 429, answered before the handler runs.
+func TestServerBuilderRepoNameRoute_RateLimited(t *testing.T) {
+	pool, cookie, _ := builderRoutesTestPool(t)
+	s, err := New(registry.New(), pool, 0, WithBuilder(dashboard.BuilderHandlerConfig{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Router())
+	defer ts.Close()
+
+	rt := builderRoute{http.MethodGet, "/dashboard/api/builder/github/repo-name?title=Minha+Loja"}
+	for i := 1; i <= 30; i++ {
+		code, body := doReq(t, ts.URL, rt, cookie)
+		if code != http.StatusOK {
+			t.Fatalf("call %d: %d %s, want 200 (suggestion works without GitHub)", i, code, body)
+		}
+	}
+	if code, body := doReq(t, ts.URL, rt, cookie); code != http.StatusTooManyRequests {
+		t.Fatalf("call 31: %d %s, want 429", code, body)
+	}
+}
