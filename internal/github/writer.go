@@ -46,6 +46,19 @@ var ErrRemoteMoved = errors.New("github: the remote branch changed since the las
 // renamed, or the installation lost access. It is not "moved".
 var ErrRepoNotFound = errors.New("github: repository not found or not accessible")
 
+// ErrPermission matches (errors.Is) a 403 that is not rate limiting: the
+// installation lacks a permission (Administration, Contents) or was revoked.
+// The sync engine maps it to the fixed reason "permission".
+var ErrPermission = errors.New("github: the installation lacks permission")
+
+// permissionError keeps the descriptive message of each call site and matches
+// ErrPermission.
+type permissionError struct{ msg string }
+
+func (e *permissionError) Error() string { return e.msg }
+
+func (e *permissionError) Is(target error) bool { return target == ErrPermission }
+
 // ErrRepoExists is returned by CreateEmptyRepo when a repository with that name
 // already exists in the organization.
 var ErrRepoExists = errors.New("github: repository already exists")
@@ -122,7 +135,7 @@ func (c *Client) CreateEmptyRepo(ctx context.Context, owner, name string, privat
 			return RepoInfo{}, rlErr
 		}
 		if resp.StatusCode == http.StatusForbidden {
-			return RepoInfo{}, fmt.Errorf("github: the installation lacks permission to create repositories in %q (needs Administration)", owner)
+			return RepoInfo{}, &permissionError{msg: fmt.Sprintf("github: the installation lacks permission to create repositories in %q (needs Administration)", owner)}
 		}
 		return RepoInfo{}, unexpectedStatusError(resp, body)
 	default:
@@ -311,7 +324,7 @@ func apiStatusError(resp *http.Response, _ []byte) error {
 			return rlErr
 		}
 		if resp.StatusCode == http.StatusForbidden {
-			return errors.New("github: the installation lacks permission for this repository (403)")
+			return &permissionError{msg: "github: the installation lacks permission for this repository (403)"}
 		}
 	}
 	return fmt.Errorf("github: unexpected response status %d", resp.StatusCode)

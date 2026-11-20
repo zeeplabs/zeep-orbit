@@ -11,15 +11,16 @@ package githubsync
 // remote (the Orbit-Commit trailer). It depends on four small interfaces so the
 // tests run on fakes.
 //
-// Errors from the store, the tree reader and the writer are returned wrapped
-// with %w and otherwise untouched: classifying them (backoff, failed, diverged)
-// is the failure model's job, not this file's.
+// MirrorSession returns errors from the store, the tree reader and the writer
+// wrapped with %w and otherwise untouched; Sync (sync.go) classifies them
+// (backoff, failed, diverged) and applies the failure model.
 
 import (
 	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/zeeplabs/zeep-orbit/internal/github"
 )
@@ -57,6 +58,14 @@ type Store interface {
 	GetRepo(ctx context.Context, sessionID string) (Repo, error)
 	RecordCommit(ctx context.Context, sessionID string, turnSeq int, localSHA, remoteSHA string) error
 	AdvanceSynced(ctx context.Context, sessionID, localSHA string) error
+
+	// Failure model (sync.go). Reasons are fixed codes; see store.go.
+	SetState(ctx context.Context, sessionID, state, reason string) error
+	BumpAttempt(ctx context.Context, sessionID, reason string, nextAttemptAt time.Time) (int, error)
+	Defer(ctx context.Context, sessionID, reason string, nextAttemptAt time.Time) error
+	ResetAttempts(ctx context.Context, sessionID string) error
+	SetGlobalBackoff(ctx context.Context, until time.Time) error
+	GlobalBackoffUntil(ctx context.Context) (time.Time, error)
 }
 
 var _ Store = (*PGStore)(nil)
@@ -105,11 +114,16 @@ type Engine struct {
 	tips  TurnSource
 	trees TreeReader
 	gh    Writer
+
+	now     func() time.Time
+	backoff func(attempt int) time.Duration
+	logf    func(format string, args ...any)
 }
 
 // NewEngine returns an engine over its four dependencies.
 func NewEngine(store Store, tips TurnSource, trees TreeReader, gh Writer) *Engine {
-	return &Engine{store: store, tips: tips, trees: trees, gh: gh}
+	return &Engine{store: store, tips: tips, trees: trees, gh: gh,
+		now: time.Now, backoff: DefaultBackoff, logf: defaultLogf}
 }
 
 // MirrorSession mirrors every turn tip after repo.synced_sha, in order, and

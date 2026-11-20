@@ -860,3 +860,35 @@ func TestFastForwardRef(t *testing.T) {
 		}
 	})
 }
+
+func TestErrPermission_On403WithoutRateLimit(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		rate   bool
+		want   bool
+	}{
+		{"403 permission", http.StatusForbidden, false, true},
+		{"403 rate limited", http.StatusForbidden, true, false},
+		{"500", http.StatusInternalServerError, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+				resp := mockJSONResponse(tc.status, `{"message":"secret-detail"}`)
+				if tc.rate {
+					resp.Header.Set("X-RateLimit-Remaining", "0")
+					resp.Header.Set("X-RateLimit-Reset", "1900000000")
+				}
+				return resp, nil
+			})
+			_, err := c.RepoExists(context.Background(), "acme", "my-app")
+			if got := errors.Is(err, ErrPermission); got != tc.want {
+				t.Fatalf("errors.Is(ErrPermission) = %v, want %v (err=%v)", got, tc.want, err)
+			}
+			if tc.want && !strings.Contains(err.Error(), "lacks permission for this repository") {
+				t.Errorf("message changed: %q", err.Error())
+			}
+		})
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/zeeplabs/zeep-orbit/internal/github"
 )
@@ -107,6 +108,8 @@ type fakeStore struct {
 	records    []CommitRecord
 	advances   []string
 	failRecord int // number of RecordCommit calls to fail before succeeding
+
+	global *time.Time // installation-wide backoff; share the pointer between stores to share it
 }
 
 func (s *fakeStore) GetRepo(context.Context, string) (Repo, error) { return s.repo, nil }
@@ -125,6 +128,54 @@ func (s *fakeStore) AdvanceSynced(_ context.Context, _ string, local string) err
 	s.advances = append(s.advances, local)
 	s.repo.SyncedSHA = local
 	return nil
+}
+
+func (s *fakeStore) SetState(_ context.Context, _ string, state, reason string) error {
+	if !validState(state) || !validReason(reason) {
+		return ErrInvalidArgument
+	}
+	s.repo.State, s.repo.Reason = state, reason
+	return nil
+}
+
+func (s *fakeStore) BumpAttempt(_ context.Context, _ string, reason string, next time.Time) (int, error) {
+	if !validReason(reason) {
+		return 0, ErrInvalidArgument
+	}
+	s.repo.State, s.repo.Reason = StatePending, reason
+	s.repo.Attempts++
+	s.repo.NextAttemptAt = next
+	return s.repo.Attempts, nil
+}
+
+func (s *fakeStore) Defer(_ context.Context, _ string, reason string, next time.Time) error {
+	if !validReason(reason) {
+		return ErrInvalidArgument
+	}
+	s.repo.State, s.repo.Reason, s.repo.NextAttemptAt = StatePending, reason, next
+	return nil
+}
+
+func (s *fakeStore) ResetAttempts(context.Context, string) error {
+	s.repo.Attempts = 0
+	return nil
+}
+
+func (s *fakeStore) SetGlobalBackoff(_ context.Context, until time.Time) error {
+	if s.global == nil {
+		s.global = new(time.Time)
+	}
+	if until.After(*s.global) {
+		*s.global = until
+	}
+	return nil
+}
+
+func (s *fakeStore) GlobalBackoffUntil(context.Context) (time.Time, error) {
+	if s.global == nil {
+		return time.Time{}, nil
+	}
+	return *s.global, nil
 }
 
 type fakeTurns struct {
