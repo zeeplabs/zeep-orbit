@@ -33,18 +33,24 @@ const (
 	repoCreateTimeout = 30 * time.Second
 )
 
-// BuilderRepoView is the repository of a session as the create response shows
-// it. Omitted from the session JSON when the session has no builder_repos row.
+// BuilderRepoView is the repository of a session as the session view shows it
+// (create, list and detail). The session JSON carries `"repo": null` when the
+// session has no builder_repos row.
 type BuilderRepoView struct {
 	Owner string `json:"owner"`
 	Name  string `json:"name"`
-	// HTMLURL is empty (omitted) while no repository exists on GitHub (a
-	// failed creation).
-	HTMLURL string `json:"html_url,omitempty"`
+	// HTMLURL is empty while no repository exists on GitHub (a failed
+	// creation).
+	HTMLURL string `json:"html_url"`
 	State   string `json:"state"`
-	// Reason is a fixed code (githubsync.Reason* / ReasonRepoNameTaken),
-	// omitted when empty.
-	Reason string `json:"reason,omitempty"`
+	// Reason is a fixed code (githubsync.Reason* / ReasonRepoNameTaken), empty
+	// when there is none.
+	Reason string `json:"reason"`
+	// SyncedAt is when the last turn was mirrored; null before the first push.
+	SyncedAt *time.Time `json:"synced_at"`
+	// SyncedTurnSeq is the turn_seq of the last mirrored turn
+	// (builder_repo_commits); null when no turn was mirrored yet.
+	SyncedTurnSeq *int `json:"synced_turn_seq"`
 }
 
 // githubSyncMode reads builder_settings.github_sync; no settings row means the
@@ -113,12 +119,14 @@ func (h *BuilderHandler) createSessionRepo(ctx context.Context, sessionID, title
 	// fail records the row as failed with a fixed reason; the session stays
 	// usable either way.
 	fail := func(reason string) *BuilderRepoView {
-		if _, err := syncStore.CreateRepo(ctx, sessionID, owner, name, ""); err != nil {
+		created, err := syncStore.CreateRepoWithState(ctx, sessionID, owner, name, "", githubsync.StateFailed, reason)
+		if err != nil {
 			log.Warn("builder repo: record failed row failed", zap.Error(err))
 			return nil
 		}
-		if err := syncStore.SetState(ctx, sessionID, githubsync.StateFailed, reason); err != nil {
-			log.Warn("builder repo: mark row failed failed", zap.Error(err))
+		if !created {
+			// A row already exists and was left untouched; do not report it as ours.
+			log.Warn("builder repo: row already exists, failed row not recorded")
 			return nil
 		}
 		return &BuilderRepoView{Owner: owner, Name: name, State: githubsync.StateFailed, Reason: reason}

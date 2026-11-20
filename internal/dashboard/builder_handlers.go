@@ -645,12 +645,18 @@ func (h *BuilderHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, r, err)
 		return
 	}
+	repos, err := builderSessionsRepos(r.Context(), h.pool, ids)
+	if err != nil {
+		h.serverError(w, r, err)
+		return
+	}
 	out := make([]BuilderSessionListItem, 0, len(sessions))
 	for i := range sessions {
 		v := newBuilderSessionView(&sessions[i])
 		u := usage[v.ID]
 		u.Currency = settings.CostCurrency
 		v.Usage = &u
+		v.Repo = repos[v.ID]
 		p := progress[v.ID]
 		out = append(out, BuilderSessionListItem{
 			BuilderSessionView: v,
@@ -708,6 +714,10 @@ func (h *BuilderHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := BuilderSessionDetail{BuilderSessionView: newBuilderSessionView(sess), Turns: make([]BuilderTurnView, 0, len(turns))}
 	if detail.Usage, err = h.sessionUsageSummary(r.Context(), sess); err != nil {
+		h.serverError(w, r, err)
+		return
+	}
+	if detail.Repo, err = h.sessionRepoView(r.Context(), sess.ID); err != nil {
 		h.serverError(w, r, err)
 		return
 	}

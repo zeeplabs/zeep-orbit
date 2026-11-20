@@ -116,8 +116,8 @@ func TestBuilderCreateRepo_NotEligibleLeavesNoRow(t *testing.T) {
 			if w.Code != http.StatusCreated {
 				t.Fatalf("create: %d %s", w.Code, w.Body.String())
 			}
-			if strings.Contains(w.Body.String(), `"repo"`) {
-				t.Errorf("repo must be omitted: %s", w.Body.String())
+			if !strings.Contains(w.Body.String(), `"repo":null`) {
+				t.Errorf("repo must be null: %s", w.Body.String())
 			}
 			if e.repoRowCount(t) != 0 || e.gh.callsMatching(repoCreatePath) != 0 || e.gh.apiCalls() != 0 {
 				t.Errorf("rows=%d createCalls=%d apiCalls=%d, want 0", e.repoRowCount(t), e.gh.callsMatching(repoCreatePath), e.gh.apiCalls())
