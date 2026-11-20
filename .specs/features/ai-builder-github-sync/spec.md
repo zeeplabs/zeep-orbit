@@ -128,7 +128,8 @@ The GitHub App is already configured by the administrator for frontend apps. The
 
 1. WHEN the user publishes a project that has a repository THEN the system SHALL NOT create a repository; it SHALL make sure the work branch is fully synced, move `main` to the work branch head, and the existing frontend-app pipeline SHALL create or deploy the service from this repository.
 2. WHEN publish runs and the work branch is behind the session head THEN the system SHALL sync the missing turns first and publish the head, or refuse with a localized message if it cannot.
-3. WHEN a project has no repository THEN publish SHALL be unavailable with the reason "this project has no repository" and the "Create repository" action (GHS-13). Publish SHALL NOT create the repository itself. The ZIP download stays available.
+3. WHEN a project has no repository AND was never published THEN publish SHALL be unavailable with the reason "this project has no repository" and the "Create repository" action (GHS-13). Publish SHALL NOT create the repository itself. The ZIP download stays available.
+3a. WHEN a project was already published by the previous flow (it has a linked frontend app and a repository created by publish, but no project repository record) THEN publish SHALL keep working for it exactly as today (one tree commit per publish to `main`, `expectedParent` = last published commit), and the sync SHALL be `off` for it. Adopting such a repository into the sync is a separate, later spec (GHS-20).
 4. WHEN a turn is mirrored THEN no deploy SHALL start. A deploy SHALL start only when `main` moves.
 5. WHEN `main` has been moved by someone outside the builder THEN publish SHALL refuse as today (`remote_moved`, 409) and SHALL NOT overwrite.
 
@@ -246,6 +247,7 @@ The GitHub App is already configured by the administrator for frontend apps. The
 | GHS-06 | P1: Same exclusions and limits as publish | Design | Pending |
 | GHS-07 | P1: Notice when not configured / not eligible / off, with role-aware shortcut | Design | Pending |
 | GHS-08 | P1: Publish only publishes: reuses the repository, moves `main`, never creates a repository | Design | Pending |
+| GHS-20 | P1: Projects already published by the previous flow keep publishing as today; sync `off` for them | Design | Pending |
 | GHS-19 | P1: Publish button disabled with reason when GitHub / deploy provider is not configured (bug fix, delivered with this feature) | Design | Pending |
 | GHS-09 | P1: Mirroring never deploys | Design | Pending |
 | GHS-10 | P2: Diverged work branch stops the sync, never forces | Design | Pending |
@@ -258,7 +260,7 @@ The GitHub App is already configured by the administrator for frontend apps. The
 | GHS-17 | P2: `builder_github_sync` operator setting | Design | Pending |
 | GHS-18 | P3: Per-turn remote commit link | - | Pending |
 
-**Coverage:** 19 total, 0 mapped to tasks, 19 unmapped (design not started).
+**Coverage:** 20 total, 0 mapped to tasks, 20 unmapped (design written, tasks not started).
 
 ---
 
