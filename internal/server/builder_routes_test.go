@@ -59,6 +59,7 @@ var builderConfigRoutes = []builderRoute{
 	{http.MethodGet, "/dashboard/api/builder/prompt/versions"},
 	{http.MethodGet, "/dashboard/api/builder/templates"},
 	{http.MethodGet, "/dashboard/api/builder/github/repo-name?title=x"},
+	{http.MethodGet, "/dashboard/api/builder/github/status"},
 	{http.MethodPatch, "/dashboard/api/github/templates/" + bSID + "/builder"},
 }
 

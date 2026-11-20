@@ -5,6 +5,7 @@ package dashboard
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -238,5 +239,116 @@ func TestRepoName_BadRequestAndAuth(t *testing.T) {
 	}
 	if n := len(e.gh.calls); n != 0 {
 		t.Errorf("rejected requests caused %d GitHub calls, want 0", n)
+	}
+}
+
+type githubStatusBody struct {
+	Eligible         bool   `json:"eligible"`
+	Reason           string `json:"reason"`
+	Org              string `json:"org"`
+	DeployConfigured bool   `json:"deploy_configured"`
+	CanConfigure     bool   `json:"can_configure"`
+}
+
+func (e *bpubEnv) githubStatus(t *testing.T, user *DashboardUser) (*httptest.ResponseRecorder, githubStatusBody) {
+	t.Helper()
+	w := e.do(t, e.h.GitHubStatus, user, http.MethodGet, "/dashboard/api/builder/github/status", "")
+	if w.Code != http.StatusOK {
+		t.Fatalf("github status: %d %s", w.Code, w.Body.String())
+	}
+	return w, decodeJSON[githubStatusBody](t, w)
+}
+
+// Every reason, for a superadmin and for a regular user: the verdict is the
+// same, only can_configure differs.
+func TestGitHubStatus_Reasons(t *testing.T) {
+	cases := []struct {
+		name       string
+		opts       []bpubOption
+		mutate     func(t *testing.T, e *bpubEnv)
+		wantReason string
+		wantOrg    string
+		wantDeploy bool
+	}{
+		{"ok", nil, nil, "ok", "acme-org", true},
+		{"github_not_configured", []bpubOption{bpubNoGitHub()}, nil, "github_not_configured", "", true},
+		{"installation removed", nil, func(t *testing.T, e *bpubEnv) {
+			if _, err := e.pool.Exec(context.Background(), `UPDATE zeep_system.github_app_config SET installation_id = NULL`); err != nil {
+				t.Fatal(err)
+			}
+		}, "github_not_configured", "", true},
+		{"not_organization", nil, func(t *testing.T, e *bpubEnv) {
+			if _, err := e.pool.Exec(context.Background(), `UPDATE zeep_system.github_app_config SET org_login = ''`); err != nil {
+				t.Fatal(err)
+			}
+		}, "not_organization", "", true},
+		{"sync_off", nil, func(t *testing.T, e *bpubEnv) {
+			if _, err := UpsertBuilderSettings(context.Background(), e.pool, e.super.ID, BuilderSettingsInput{GitHubSync: strPtr("off")}); err != nil {
+				t.Fatal(err)
+			}
+		}, "sync_off", "acme-org", true},
+		{"sync_off wins over nothing when github missing", []bpubOption{bpubNoGitHub()}, func(t *testing.T, e *bpubEnv) {
+			if _, err := UpsertBuilderSettings(context.Background(), e.pool, e.super.ID, BuilderSettingsInput{GitHubSync: strPtr("off")}); err != nil {
+				t.Fatal(err)
+			}
+		}, "github_not_configured", "", true},
+		{"no deploy provider", []bpubOption{bpubNoDeploy()}, nil, "ok", "acme-org", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			e := newBPubEnv(t, c.opts...)
+			if c.mutate != nil {
+				c.mutate(t, e)
+			}
+			for _, who := range []struct {
+				label string
+				user  *DashboardUser
+				admin bool
+			}{{"superadmin", e.super, true}, {"member", e.owner, false}} {
+				w, got := e.githubStatus(t, who.user)
+				want := githubStatusBody{
+					Eligible: c.wantReason == "ok", Reason: c.wantReason, Org: c.wantOrg,
+					DeployConfigured: c.wantDeploy, CanConfigure: who.admin,
+				}
+				if got != want {
+					t.Errorf("%s: body %s = %+v, want %+v", who.label, w.Body.String(), got, want)
+				}
+			}
+		})
+	}
+}
+
+// The body carries exactly the five documented keys and no credential, key or
+// installation id.
+func TestGitHubStatus_NoSecretLeak(t *testing.T) {
+	e := newBPubEnv(t)
+	for _, u := range []*DashboardUser{e.super, e.owner} {
+		w, _ := e.githubStatus(t, u)
+		var m map[string]any
+		if err := json.Unmarshal(w.Body.Bytes(), &m); err != nil {
+			t.Fatal(err)
+		}
+		if len(m) != 5 {
+			t.Errorf("expected 5 keys, got %v", m)
+		}
+		for _, k := range []string{"eligible", "reason", "org", "deploy_configured", "can_configure"} {
+			if _, ok := m[k]; !ok {
+				t.Errorf("missing key %q in %s", k, w.Body.String())
+			}
+		}
+		body := w.Body.String()
+		for _, leak := range []string{"not-a-real-key", "999", "PRIVATE KEY", "installation", "secret", "api_key", "private_key"} {
+			if strings.Contains(body, leak) {
+				t.Errorf("body leaks %q: %s", leak, body)
+			}
+		}
+	}
+}
+
+func TestGitHubStatus_Unauthenticated(t *testing.T) {
+	e := newBPubEnv(t)
+	w := e.do(t, e.h.GitHubStatus, nil, http.MethodGet, "/dashboard/api/builder/github/status", "")
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401, got %d %s", w.Code, w.Body.String())
 	}
 }

@@ -233,3 +233,70 @@ func (h *BuilderHandler) RepoName(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, repoNameResponse{Valid: &valid, Available: &available, Reason: &reason})
 }
+
+// Reason codes of GET /api/builder/github/status. "ok" is the only one with
+// eligible=true; the others reuse the codes publish and repo-name report.
+const (
+	GitHubStatusReasonOK                  = "ok"
+	GitHubStatusReasonGitHubNotConfigured = PublishReasonGitHubNotConfigured
+	GitHubStatusReasonNotOrganization     = RepoNameReasonNotOrganization
+	GitHubStatusReasonSyncOff             = "sync_off"
+)
+
+// githubStatusResponse is the body of GET /api/builder/github/status. It holds
+// no credential, key or installation id: Org is the public organization login.
+type githubStatusResponse struct {
+	Eligible         bool   `json:"eligible"`
+	Reason           string `json:"reason"`
+	Org              string `json:"org"`
+	DeployConfigured bool   `json:"deploy_configured"`
+	CanConfigure     bool   `json:"can_configure"`
+}
+
+// GitHubStatus handles GET /api/builder/github/status (GHS-07, GHS-19): whether
+// a new builder session would be mirrored to GitHub, for any authenticated
+// user. Reasons, checked in order: github_not_configured (no installation),
+// not_organization (installation without an organization), sync_off (setting
+// github_sync is off), else ok. can_configure is true for a superadmin, who
+// can fix every reason. Database reads only; GitHub is not called.
+func (h *BuilderHandler) GitHubStatus(w http.ResponseWriter, r *http.Request) {
+	user, ok := h.requireUser(w, r)
+	if !ok {
+		return
+	}
+	ctx := r.Context()
+	ghCfg, err := GetGitHubConfig(ctx, h.pool)
+	if err != nil {
+		h.serverError(w, r, err)
+		return
+	}
+	deployCfg, err := GetDeployProviderConfig(ctx, h.pool)
+	if err != nil {
+		h.serverError(w, r, err)
+		return
+	}
+	settings, err := GetBuilderSettings(ctx, h.pool)
+	if err != nil {
+		h.serverError(w, r, err)
+		return
+	}
+
+	resp := githubStatusResponse{
+		Reason:           GitHubStatusReasonOK,
+		DeployConfigured: deployCfg != nil,
+		CanConfigure:     HasPlatformPermission(user.Role, ActionManageIntegrations),
+	}
+	switch {
+	case ghCfg == nil || ghCfg.InstallationID == nil:
+		resp.Reason = GitHubStatusReasonGitHubNotConfigured
+	case ghCfg.OrgLogin == "":
+		resp.Reason = GitHubStatusReasonNotOrganization
+	default:
+		resp.Org = ghCfg.OrgLogin
+		if settings.GitHubSync == BuilderGitHubSyncOff {
+			resp.Reason = GitHubStatusReasonSyncOff
+		}
+	}
+	resp.Eligible = resp.Reason == GitHubStatusReasonOK
+	writeJSON(w, http.StatusOK, resp)
+}
