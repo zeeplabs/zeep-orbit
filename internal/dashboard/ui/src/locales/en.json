@@ -1816,5 +1816,18 @@
   "builder.page.publish.disabled.configOrganization": "The GitHub App isn't installed on an organization, so publishing is unavailable.",
   "builder.page.publish.disabled.configDeploy": "No deploy provider is connected, so the first publish is unavailable.",
   "builder.page.publish.disabled.configureLink": "Open the integration settings.",
-  "builder.page.publish.disabled.askAdmin": "Ask an administrator to configure it."
+  "builder.page.publish.disabled.askAdmin": "Ask an administrator to configure it.",
+  "builder.newSession.repo.description": "Orbit creates a private repository in {{org}} and mirrors every finished turn there.",
+  "builder.newSession.repo.label": "Repository name",
+  "builder.newSession.repo.checking": "Checking availability…",
+  "builder.newSession.repo.available": "{{org}}/{{name}} is available.",
+  "builder.newSession.repo.unverified": "Couldn't check availability on GitHub right now. You can continue; the name is checked again when the project is created.",
+  "builder.newSession.repo.error.empty": "Enter a repository name.",
+  "builder.newSession.repo.error.too_long": "Use at most 100 characters.",
+  "builder.newSession.repo.error.invalid_characters": "Use only letters, numbers, hyphens, underscores and dots.",
+  "builder.newSession.repo.error.leading_dot": "The name can't start with a dot.",
+  "builder.newSession.repo.error.reserved_name": "The name can't end in .git.",
+  "builder.newSession.repo.error.name_taken": "{{org}}/{{name}} already exists. Pick another name.",
+  "builder.newSession.repo.continue": "Continue",
+  "builder.newSession.repo.back": "Back"
 }
