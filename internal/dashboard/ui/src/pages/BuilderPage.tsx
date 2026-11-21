@@ -10,6 +10,7 @@ import { Icon } from '@/components/ui/icon'
 import { BriefButton } from '@/components/patterns/builder/BriefDrawer'
 import { ChatPanel } from '@/components/patterns/builder/ChatPanel'
 import { PreviewPanel } from '@/components/patterns/builder/PreviewPanel'
+import { RepoChip, RepoNotices } from '@/components/patterns/builder/RepoStatus'
 import { SessionActions } from '@/components/patterns/builder/SessionActions'
 import { SessionUsageStrip } from '@/components/patterns/builder/UsageSummary'
 import {
@@ -170,6 +171,7 @@ export default function BuilderPage() {
                 {t('builder.page.backendCreated')}
               </span>
             )}
+            {session.repo && <RepoChip repo={session.repo} />}
           </span>
         }
         actions={
@@ -195,6 +197,8 @@ export default function BuilderPage() {
           <span>{archived ? t('builder.page.archivedNotice') : unavailableText}</span>
         </div>
       )}
+
+      <RepoNotices repo={session.repo} archived={archived} />
 
       {eventsQuery.isError && (
         <div
