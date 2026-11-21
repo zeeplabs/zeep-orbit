@@ -86,7 +86,7 @@ func TestBuilderSessionView_RepoBlockListAndDetail(t *testing.T) {
 	if err := json.Unmarshal(raw["repo"], &fields); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"owner", "name", "html_url", "state", "reason", "synced_at", "synced_turn_seq"} {
+	for _, k := range []string{"owner", "name", "html_url", "state", "reason", "synced_at", "synced_turn_seq", "head_remote_sha"} {
 		if _, ok := fields[k]; !ok {
 			t.Errorf("repo block misses %q: %s", k, raw["repo"])
 		}
@@ -125,5 +125,55 @@ func TestBuilderSessionsRepos_BatchManySessions(t *testing.T) {
 	}
 	if m, err := builderSessionsRepos(context.Background(), e.pool, nil); err != nil || len(m) != 0 {
 		t.Fatalf("empty input: %v %v", m, err)
+	}
+}
+
+// head_remote_sha is the remote commit mirroring the CURRENT head: it is empty
+// before the first mirror, while the mirror is behind the head, and set once
+// synced_sha catches up. It is what the UI compares with published_sha.
+func TestBuilderSessionView_HeadRemoteSHA(t *testing.T) {
+	e := newBHEnv(t)
+	s := e.createOK(t, e.owner, e.appA)
+	e.seedRepo(t, s.ID, "pending", "", nil)
+
+	head := func() string {
+		t.Helper()
+		d := decodeJSON[BuilderSessionDetail](t, e.get(t, e.owner, s.ID))
+		if d.Repo == nil {
+			t.Fatal("no repo block")
+		}
+		return d.Repo.HeadRemoteSHA
+	}
+	set := func(headSHA, syncedSHA, remoteSHA string) {
+		t.Helper()
+		if _, err := e.pool.Exec(context.Background(),
+			`UPDATE zeep_system.builder_sessions SET head_sha = $2 WHERE id = $1`, s.ID, headSHA); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := e.pool.Exec(context.Background(),
+			`UPDATE zeep_system.builder_repos SET synced_sha = $2, remote_sha = $3 WHERE session_id = $1`,
+			s.ID, syncedSHA, remoteSHA); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	set("", "", "")
+	if got := head(); got != "" {
+		t.Errorf("never mirrored, no head: want empty, got %q", got)
+	}
+	set("local2", "local1", "remote1")
+	if got := head(); got != "" {
+		t.Errorf("mirror behind the head: want empty, got %q", got)
+	}
+	set("local2", "local2", "remote2")
+	if got := head(); got != "remote2" {
+		t.Errorf("mirror at the head: want remote2, got %q", got)
+	}
+	// The list route agrees with the detail.
+	list := decodeJSON[[]BuilderSessionView](t, e.do(t, e.h.ListSessions, e.owner, http.MethodGet, "/x", ""))
+	for _, v := range list {
+		if v.ID == s.ID && (v.Repo == nil || v.Repo.HeadRemoteSHA != "remote2") {
+			t.Errorf("list repo: %+v", v.Repo)
+		}
 	}
 }

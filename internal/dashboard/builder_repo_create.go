@@ -51,6 +51,11 @@ type BuilderRepoView struct {
 	// SyncedTurnSeq is the turn_seq of the last mirrored turn
 	// (builder_repo_commits); null when no turn was mirrored yet.
 	SyncedTurnSeq *int `json:"synced_turn_seq"`
+	// HeadRemoteSHA is the GitHub commit that mirrors the session's current
+	// head (builder_repos.remote_sha while synced_sha = head_sha); empty when
+	// the mirror is behind. The UI compares it with published_sha, which is a
+	// GitHub sha, never with head_sha, which is local.
+	HeadRemoteSHA string `json:"head_remote_sha"`
 }
 
 // githubSyncMode reads builder_settings.github_sync; no settings row means the
