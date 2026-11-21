@@ -1806,5 +1806,15 @@
   "projects.noResultsTitle": "No project matches",
   "projects.noResultsText": "Try another search or filter.",
   "projects.loadError": "Could not load your projects.",
-  "projects.retry": "Try again"
+  "projects.retry": "Try again",
+  "github.sync.title": "Save AI Builder projects to GitHub",
+  "github.sync.description": "Each new project gets a private repository in the connected GitHub organization, and every finished turn is mirrored there. Orbit stays the source of truth; GitHub is a copy.",
+  "github.sync.on": "On",
+  "github.sync.off": "Off",
+  "github.sync.noteOff": "New projects get no repository and existing repositories stop receiving turns. Nothing already on GitHub is deleted.",
+  "builder.page.publish.disabled.configGithub": "GitHub isn't connected, so publishing is unavailable.",
+  "builder.page.publish.disabled.configOrganization": "The GitHub App isn't installed on an organization, so publishing is unavailable.",
+  "builder.page.publish.disabled.configDeploy": "No deploy provider is connected, so the first publish is unavailable.",
+  "builder.page.publish.disabled.configureLink": "Open the integration settings.",
+  "builder.page.publish.disabled.askAdmin": "Ask an administrator to configure it."
 }

@@ -2012,6 +2012,33 @@ export interface BuilderTurn {
   milestone: number | null
 }
 
+/** Mirror state of a project's repository (builder_repos.state). */
+export type BuilderRepoState = 'pending' | 'synced' | 'failed' | 'diverged' | 'off'
+
+/**
+ * Repository block of a session (BuilderRepoView). `reason` is a fixed code ('' when none):
+ * github_unavailable, rate_limited, permission, repo_not_found, tree_too_large, remote_moved,
+ * repo_name_taken. The UI localizes by code, never by the server text.
+ */
+export interface BuilderRepo {
+  owner: string
+  name: string
+  /** Empty while no repository exists on GitHub (a failed creation). */
+  html_url: string
+  state: BuilderRepoState
+  reason: string
+  /** When the last turn was mirrored; null before the first push. */
+  synced_at: string | null
+  /** turn_seq of the last mirrored turn; null when none was mirrored yet. */
+  synced_turn_seq: number | null
+  /**
+   * The GitHub commit that mirrors the session's current head; '' while the mirror is behind.
+   * published_sha is a GitHub sha too, so "up to date" compares it with this, never with the
+   * local head_sha.
+   */
+  head_remote_sha: string
+}
+
 export interface BuilderSession {
   id: string
   backend_app_id: string
@@ -2031,6 +2058,8 @@ export interface BuilderSession {
   published_sha: string
   tokens_in: number
   tokens_out: number
+  /** The GitHub repository of the project; null when it has none (ai-builder-github-sync). */
+  repo: BuilderRepo | null
   /** Absent while the session has no recorded model call. */
   usage?: BuilderSessionUsage
   /** Brief progress, set by the list route (zeros when the session has no brief). */
@@ -2183,6 +2212,8 @@ export interface CreateBuilderSessionInput {
   title?: string
   /** BCP-47-ish tag ('pt-BR'); defaults to Accept-Language, then 'en'. The agent replies in it. */
   locale?: string
+  /** Name of the GitHub repository created with the project; absent = the suggestion. Ignored when GitHub sync is not eligible. */
+  github_repo_name?: string
 }
 
 // -- Events --
@@ -2436,6 +2467,42 @@ export type BuilderPublishConflictReason =
   | 'publish_in_progress'
   | 'remote_moved'
 
+// -- GitHub sync (ai-builder-github-sync) --
+
+/** Why GET /builder/github/status says eligible=false ('ok' when eligible). */
+export type BuilderGitHubReason = 'ok' | 'github_not_configured' | 'not_organization' | 'sync_off'
+
+/** Body of GET /builder/github/status. Any authenticated user; reads only the database. */
+export interface BuilderGitHubStatus {
+  /** New projects get a repository in `org`. */
+  eligible: boolean
+  reason: BuilderGitHubReason
+  /** The organization the repositories are created in ('' when none). */
+  org: string
+  /** A deploy provider is configured (Publish needs it). */
+  deploy_configured: boolean
+  /** The caller may fix the configuration (superadmin): show the link instead of "ask an administrator". */
+  can_configure: boolean
+}
+
+/** `reason` of a ?name= check (valid=false, or name_taken with valid=true). */
+export type BuilderRepoNameReason =
+  | 'empty'
+  | 'too_long'
+  | 'invalid_characters'
+  | 'leading_dot'
+  | 'reserved_name'
+  | 'name_taken'
+
+/** Body of GET /builder/github/repo-name?title= (suggestion) or ?name= (check). */
+export interface BuilderRepoNameResult {
+  suggestion?: string
+  valid?: boolean
+  /** Omitted for a suggestion when GitHub could not be asked. */
+  available?: boolean
+  reason?: BuilderRepoNameReason | ''
+}
+
 // -- Templates --
 
 export interface BuilderTemplate {
@@ -2453,6 +2520,8 @@ export interface BuilderTemplate {
 // -- Settings (superadmin) --
 
 export type BuilderProviderKind = 'openai' | 'openai_compatible' | 'anthropic'
+
+export type BuilderGitHubSync = 'auto' | 'off'
 
 export interface BuilderSettings {
   enabled: boolean
@@ -2475,6 +2544,8 @@ export interface BuilderSettings {
   planning_mode: BuilderPlanningMode
   /** Model of `provider` that answers plan-mode turns; '' = the provider's own model. */
   planning_model: string
+  /** 'auto' creates a private repository per project and mirrors every turn; 'off' does neither. */
+  github_sync: BuilderGitHubSync
   updated_by: string | null
   updated_at: string | null
   /** false until the first save (defaults shown). */
@@ -2501,6 +2572,7 @@ export interface BuilderSettingsUpdate {
   planning_mode?: BuilderPlanningMode
   /** '' clears it (same as the provider's model): send the key explicitly, absent = keep. */
   planning_model?: string
+  github_sync?: BuilderGitHubSync
 }
 
 /** Largest money cap the server accepts, in micros (builderMaxCostCapMicros). */
@@ -2857,6 +2929,8 @@ export const builderKeys = {
   usageReport: (range: BuilderUsageRange, groupBy: BuilderUsageGroupBy) =>
     ['builder', 'usage-report', range.from, range.to, range.userId ?? null, groupBy] as const,
   templates: () => ['builder', 'templates'] as const,
+  githubStatus: () => ['builder', 'github-status'] as const,
+  repoName: (kind: 'title' | 'name', value: string) => ['builder', 'repo-name', kind, value] as const,
   settings: () => ['builder', 'settings'] as const,
   prices: () => ['builder', 'prices'] as const,
   catalog: () => ['builder', 'catalog'] as const,
@@ -3066,6 +3140,45 @@ export function useBuilderTemplates(): UseQueryResult<BuilderTemplate[]> {
   })
 }
 
+/**
+ * Whether new projects get a GitHub repository, and whether Publish can work. The ONE source
+ * for the new-project dialog, the Publish gating and the repository notice (AGENTS.md section 5:
+ * no ad hoc fetch per component). Short staleTime so connecting GitHub or a deploy provider is
+ * picked up on the next refresh without a reload.
+ */
+export function useBuilderGitHubStatus(enabled = true): UseQueryResult<BuilderGitHubStatus> {
+  return useQuery({
+    queryKey: builderKeys.githubStatus(),
+    queryFn: () => apiFetch<BuilderGitHubStatus>(`${BUILDER_BASE}/github/status`),
+    enabled,
+    staleTime: 15000,
+    refetchOnWindowFocus: true,
+  })
+}
+
+/**
+ * Repository name for a project title (kind 'title': the deterministic suggestion) or the
+ * validity and availability of a typed name (kind 'name'). Rate limited per user server side,
+ * so callers debounce `value` before passing it. 409 (github_not_configured, not_organization)
+ * and 502 (github_unavailable, github_rate_limited) arrive as ApiError.reason.
+ */
+export function useBuilderRepoName(
+  kind: 'title' | 'name',
+  value: string,
+  enabled = true,
+): UseQueryResult<BuilderRepoNameResult> {
+  return useQuery({
+    queryKey: builderKeys.repoName(kind, value),
+    queryFn: () =>
+      apiFetch<BuilderRepoNameResult>(
+        `${BUILDER_BASE}/github/repo-name?${kind}=${encodeURIComponent(value)}`,
+      ),
+    enabled,
+    staleTime: 30000,
+    retry: false,
+  })
+}
+
 // Superadmin-only routes (403 for anyone else): pass { enabled: false } to skip the request.
 export interface BuilderAdminQueryOptions {
   enabled?: boolean
@@ -3142,6 +3255,8 @@ export function useUpdateBuilderSettings(): UseMutationResult<
       qc.setQueryData(builderKeys.settings(), data)
       // enabled/provider decide the availability the status endpoint reports.
       qc.invalidateQueries({ queryKey: builderKeys.status() })
+      // github_sync decides whether new projects get a repository.
+      qc.invalidateQueries({ queryKey: builderKeys.githubStatus() })
       // The price table response carries the currency.
       qc.invalidateQueries({ queryKey: builderKeys.prices() })
     },

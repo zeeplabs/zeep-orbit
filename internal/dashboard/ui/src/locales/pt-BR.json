@@ -1806,5 +1806,15 @@
   "projects.noResultsTitle": "Nenhum projeto encontrado",
   "projects.noResultsText": "Tente outra busca ou outro filtro.",
   "projects.loadError": "Não foi possível carregar seus projetos.",
-  "projects.retry": "Tentar de novo"
+  "projects.retry": "Tentar de novo",
+  "github.sync.title": "Salvar projetos do construtor com IA no GitHub",
+  "github.sync.description": "Cada projeto novo ganha um repositório privado na organização do GitHub conectada, e cada turno finalizado é espelhado nele. O Orbit continua sendo a fonte da verdade; o GitHub é uma cópia.",
+  "github.sync.on": "Ligado",
+  "github.sync.off": "Desligado",
+  "github.sync.noteOff": "Projetos novos ficam sem repositório e os repositórios existentes param de receber turnos. Nada que já está no GitHub é apagado.",
+  "builder.page.publish.disabled.configGithub": "O GitHub não está conectado, então a publicação está indisponível.",
+  "builder.page.publish.disabled.configOrganization": "O GitHub App não está instalado em uma organização, então a publicação está indisponível.",
+  "builder.page.publish.disabled.configDeploy": "Nenhum provedor de deploy está conectado, então a primeira publicação está indisponível.",
+  "builder.page.publish.disabled.configureLink": "Abrir as configurações de integração.",
+  "builder.page.publish.disabled.askAdmin": "Peça a um administrador para configurar."
 }

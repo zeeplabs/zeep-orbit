@@ -23,6 +23,7 @@ const settings: BuilderSettings = {
   user_monthly_cost_cap_micros: 0,
   planning_mode: 'off',
   planning_model: '',
+  github_sync: 'auto',
   updated_by: null,
   updated_at: null,
   configured: true,
