@@ -11,7 +11,31 @@ Commits only when the user asks (AGENTS.md section 2); one commit per task when 
 **Spec**: `.specs/features/ai-builder-github-sync/spec.md`
 **Design**: `.specs/features/ai-builder-github-sync/design.md`
 **Parent**: `.specs/features/ai-frontend-builder/`
-**Status**: Draft, 2026-11-19. Not approved. Nothing implemented. T1 is blocked until the maintainer provides a ZeepLabs-controlled test organization with the GitHub App installed.
+**Status**: In execution on branch `feat/ai-builder-github-sync` (2026-11-21), nothing pushed. T1 is blocked until the maintainer provides a ZeepLabs-controlled test organization with the GitHub App installed; T10, T15, T17, T18, T20 and T28 wait for it (T15 also for T10).
+
+## Progress (2026-11-21)
+
+| Task | State | Commit |
+| --- | --- | --- |
+| T2, T4, T5 | Done | `2b5ff52` |
+| T3, T11 | Done | `d5b60b4` |
+| T6 | Done (DDL confirmed by the maintainer) | `65c15ba` |
+| T7 | Done | `2d30d7f` |
+| T8 | Done | `5e13c6c` |
+| T9 | Done | `1d92807` |
+| T12, T19 | Done | `4a2c422` |
+| T13 | Done | `9460053` |
+| T14 | Done (+ store hardening) | `3ad32ca`, `acc09a7` |
+| T16 | Done | `96eed88` |
+| T26 | Done | `92f3ace` |
+| T21 | Partial: types and the `status`, `repo-name` hooks; the create-repository and retry hooks wait for T15 | `9c22b6e` |
+| T23 | Done except the "no repository" reason (see the T23 note); adds `head_remote_sha` to the repo block | `3a0d7f0`, `9c22b6e` |
+| T22 | Done for the new-project dialog; the home chat and the projects page still create without a name (the server then uses the suggestion) | `afc662f` |
+| T24 | Partial: chip and notices (failed, diverged, saved in Orbit only); Retry, Create repository and the per-turn commit link wait for T15 | `48b840c` |
+| T25 | Done | `9c22b6e` |
+| T1, T10, T15, T17, T18, T20, T27, T28 | Pending | |
+
+The "saved in Orbit only" notice (GHS-07) is dismissible for the browser session (`sessionStorage`), not per project.
 
 ---
 
@@ -94,6 +118,8 @@ T26 (independent)
 **Done when**:
 - [ ] The four results are recorded in the design, each with the date and what was measured
 - [ ] If throttling is heavier than 1 per blob, the design's coalescing fallback is decided with the maintainer before T10
+- [ ] Experiment 2 also decides whether the client needs a `SetDefaultBranch` call: if a new repository in the organization does not default to `main` (organization default branch setting), `Client.SetDefaultBranch` is added before T10 and `createSessionRepo` (T14) calls it; the client has no such method today
+- [ ] Experiment 1 also records what the engine does when `main` already has commits without our `Orbit-Commit` trailer: it returns `ErrRemoteMoved` (state `diverged`) today and does not adopt them
 - [ ] The test repositories are archived and no credential is written anywhere in the repository
 
 **Tests**: none (measurement)
@@ -285,6 +311,14 @@ T26 (independent)
 **Requirement**: GHS-05, GHS-15, GHS-17
 
 **Tools**: MCP: NONE. Skill: `golang-testing`.
+
+**Subtasks recorded 2026-11-21 (found while building T8 and T9; not in the original scope text)**:
+- A `TurnSource` over the store: turn 0 from `builder_snapshots` (`turn_seq = 0`, last `part`) plus `builder_turns` with `commit_sha <> ''` ordered by `seq`; a revert is a turn with `kind = 'revert'`.
+- `Client.BranchCommit` in `internal/github` (ref plus the commit message, to read the `Orbit-Commit` trailer) and an adapter that satisfies the engine's `Writer`.
+- A `TreeReader` adapter over `sandbox.Archive` that returns the raw files, unfiltered and unlimited; `githubsync.Diff` and `TreeLimitError` apply the exclusions and limits.
+- The runner reads `builder_settings.github_sync` on every pass: with `off`, existing repositories move to state `off` and stop receiving turns, and nothing is deleted (GHS-17). T25 only writes the setting; nothing else reads it yet besides `status` and `createSessionRepo`.
+- The runner takes the repository lock with `TryLock`, calls `RetryManual` for a manual retry, and logs only the outcome and the reason.
+- The publish still locks `builder-publish:<session>`; switching it to the shared `builder-repo:<session>` prefix belongs to T17.
 
 **Done when**:
 - [ ] Two runners on one database push each session exactly once
@@ -515,6 +549,7 @@ T26 (independent)
 ### T21: Frontend API hooks and types
 
 **What**: Types and hooks for `status`, `repo-name` (suggestion and availability), create repository, retry sync, and the `repo` field of the session; the session polling refreshes the repo state.
+**Progress 2026-11-21**: the types (`BuilderRepo`, `BuilderGitHubStatus`, `BuilderRepoNameResult`, `github_sync`, `github_repo_name`) and the `useBuilderGitHubStatus` and `useBuilderRepoName` hooks are done. The create-repository and retry-sync hooks wait for T15's routes.
 **Where**: `internal/dashboard/ui/src/lib/api.ts` and its tests
 **Depends on**: T12, T13, T15, T16
 **Reuses**: the existing React Query patterns and `useCreateBuilderSession`
@@ -555,11 +590,15 @@ T26 (independent)
 
 ### T23: Publish button gating, and the `upToDate` check
 
-**What**: Disable Publish with a localized reason when GitHub is not configured or has no organization, or when the project has no repository and was never published, or when no deploy provider is configured and the project is not yet published; superadmin gets a link, others the "ask an administrator" text. Follows `status` refreshes without a reload. **Also verify the `upToDate` comparison** (`published_sha` is a GitHub sha, `head_sha` is local): make it compare against the mirrored remote sha of the head and fix it if it is wrong.
+**What**: Disable Publish with a localized reason when GitHub is not configured or has no organization, or when the project has no repository and was never published (**deferred, see the note below**), or when no deploy provider is configured and the project is not yet published; superadmin gets a link, others the "ask an administrator" text. Follows `status` refreshes without a reload. **Also verify the `upToDate` comparison** (`published_sha` is a GitHub sha, `head_sha` is local): make it compare against the mirrored remote sha of the head and fix it if it is wrong.
 **Where**: `internal/dashboard/ui/src/components/patterns/builder/SessionActions.tsx`, `builderModel.ts`, test, `en.json`, `pt-BR.json`
 **Depends on**: T21
 **Reuses**: the existing `disabledReason` chain and `reasonId` accessibility wiring
 **Requirement**: GHS-19, GHS-08
+
+**Result of the `upToDate` check (2026-11-21)**: it was a bug [Certo]. `RecordPublish` stores the GitHub commit returned by `CommitTree` in `published_sha`, while `head_sha` is the local sha, so the old comparison could never be true. Fixed by comparing `published_sha` with `repo.head_remote_sha` (new field of the repo block: `builder_repos.remote_sha` while `synced_sha = head_sha`, empty while the mirror is behind). A project published by the previous flow has no mirror, so it is never "up to date" and Publish stays available. Tests for both outcomes are in `SessionActions.test.tsx`.
+
+**Deferred**: the "no repository and never published" reason (GHS-08.3). Today the publish route still creates the repository, so disabling the button in the UI would block projects the server accepts. It lands with T17 (Publish stops creating repositories) and T15 (the "Create repository" action it points to).
 
 **Tools**: MCP: NONE. Skill: `fixing-accessibility`, `vercel-react-best-practices`.
 
