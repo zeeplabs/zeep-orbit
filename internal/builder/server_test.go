@@ -1012,6 +1012,55 @@ func TestServerHealth(t *testing.T) {
 	}
 }
 
+// GET /healthz is public (an orchestrator probe cannot sign) and reveals nothing.
+func TestServerLivenessIsPublicAndSaysNothing(t *testing.T) {
+	f := newSrvFixture(t, srvOpts{})
+	f.initSession("sess-a") // an active session must not show in the answer
+	for _, method := range []string{http.MethodGet, http.MethodHead} {
+		req, err := http.NewRequest(method, f.ts.URL+"/healthz", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 {
+			t.Fatalf("%s /healthz = %d, want 200 without a token", method, resp.StatusCode)
+		}
+		if method == http.MethodGet && string(body) != "ok\n" {
+			t.Errorf("body = %q, want a fixed ok", body)
+		}
+		if resp.Header.Get("Cache-Control") != "no-store" {
+			t.Errorf("Cache-Control = %q", resp.Header.Get("Cache-Control"))
+		}
+	}
+	// Only GET and HEAD, and the signed report is still signed.
+	resp, err := http.Post(f.ts.URL+"/healthz", "text/plain", strings.NewReader("x"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode == 200 {
+		t.Error("POST /healthz must not succeed")
+	}
+	wantErr(t, f.do(rq{method: "GET", id: "-", path: "/v1/health", token: new(string)}), 401, "unauthorized")
+	// The liveness answer is a constant: nothing of the health report leaks.
+	resp, err = http.Get(f.ts.URL + "/healthz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	for _, bad := range []string{"test-1", "capacity", "active", "version"} {
+		if strings.Contains(string(body), bad) {
+			t.Errorf("/healthz leaks %q: %s", bad, body)
+		}
+	}
+}
+
 func TestServerRequestLogHasNoSecrets(t *testing.T) {
 	f := newSrvFixture(t, srvOpts{})
 	f.initSession("sess-a")
