@@ -42,6 +42,9 @@ import (
 //   - logs hold method, route pattern, session id, status and duration only,
 //     never tokens, bodies, query strings or file contents.
 //
+// GET /healthz is the one unauthenticated route: a fixed "ok" for orchestrator
+// probes, with no data about the builder (see handleLiveness).
+//
 // Health signing convention (for the Orbit client): GET /v1/health has no
 // session, so the token is minted with the literal session id "-"
 // (HealthSessionID): SignRequest("-", "GET", "/v1/health").
@@ -402,6 +405,7 @@ type handlerFunc func(w http.ResponseWriter, r *http.Request, c *call)
 func (s *Server) routes() http.Handler {
 	mux := http.NewServeMux()
 	const sess = "/v1/sessions/{id}"
+	mux.HandleFunc("GET /healthz", s.handleLiveness)
 	mux.Handle("GET /v1/health", s.route(routeOpts{fixedID: HealthSessionID, maxBody: maxNoBodySize, timeout: smallTimeout}, s.handleHealth))
 	mux.Handle("POST "+sess+"/init", s.route(routeOpts{maxBody: s.initCap, timeout: initTimeout, track: trackAdmit}, s.handleInit))
 	mux.Handle("POST "+sess+"/restore", s.route(routeOpts{maxBody: s.restoreCap, timeout: restoreTimeout, track: trackAdmit}, s.handleRestore))
@@ -827,6 +831,19 @@ func (s *Server) removeSession(id, root string) error {
 }
 
 // ---- handlers ----
+
+// handleLiveness answers GET /healthz for the probes of an orchestrator (a
+// Kubernetes httpGet probe, a load balancer), which cannot sign a token. It is
+// public on purpose and therefore says nothing: a fixed "ok", no version, no
+// capacity, no session count, no template version. It proves the process
+// serves HTTP and nothing else; the capacity report stays behind the signed
+// GET /v1/health.
+func (s *Server) handleLiveness(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write([]byte("ok\n"))
+}
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request, _ *call) {
 	writeJSON(w, http.StatusOK, HealthResponse{
