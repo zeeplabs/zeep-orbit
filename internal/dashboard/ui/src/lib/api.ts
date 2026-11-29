@@ -1955,7 +1955,7 @@ export type BuilderTurnStatus =
   | 'limit_reached'
   | 'budget_exceeded'
 
-export type BuilderTurnKind = 'chat' | 'revert'
+export type BuilderTurnKind = 'chat' | 'revert' | 'attach_backend'
 
 /** 'plan' turns only read and plan (ask_user, propose_build_plan); 'build' turns write code. */
 export type BuilderTurnMode = 'plan' | 'build'
@@ -1973,6 +1973,10 @@ export type BuilderTurnErrorCode =
   | 'internal_error'
   | 'unsupported_turn_kind'
   | 'revert_failed'
+  // attach_backend turns (agent/attach.go)
+  | 'attach_failed'
+  | 'overlay_conflict'
+  | 'attach_unavailable'
 
 /** `limit` of a limit_reached event: which cap ended the turn. */
 export type BuilderLimitKind = 'max_steps' | 'max_fix_iterations' | 'max_turn_duration'
@@ -2208,6 +2212,10 @@ export interface BuilderEventPayloads {
     changed?: boolean
     build?: 'succeeded' | 'failed' | 'unavailable' | string
   }
+  /** A backend attached to a project that had none (NB-08). */
+  backend_attached: { mode?: 'new' | 'existing' | string; app_id?: string; build?: 'succeeded' | 'failed' | 'unavailable' | string }
+  /** The pending plan or question card was ended because a backend was added instead. */
+  plan_dismissed: { reason?: string }
   turn_finished: { status?: BuilderTurnStatus | string; sha?: string }
   // Written by the proposal and publish handlers; only short scalar fields are served.
   proposal_confirmed: {
@@ -3460,6 +3468,35 @@ export function useSendBuilderMessage(
       // BuilderPage shows a localized inline notice for a concurrent turn (409).
       if (classifyBuilderError(error).kind === 'turn_active') return
       if (input.milestone) invalidateBuilderSession(qc, sessionId)
+      toast.error(error.message)
+    },
+  })
+}
+
+/** Body of POST /builder/sessions/{id}/backend: a new backend app, or one of the user's own. */
+export type AttachBuilderBackendInput = { mode: 'new' } | { mode: 'existing'; app_id: string }
+
+/**
+ * Adds a backend to a project that has none (202 with the new attach_backend turn). The worker
+ * adds the SDK files, creates the app (mode new) and rebuilds. It also ends a pending plan or
+ * question card. 409: the project already has a backend or a turn is running, so the session is
+ * refreshed on error; 404: the app is not visible to the user.
+ */
+export function useAttachBuilderBackend(
+  sessionId: string,
+): UseMutationResult<BuilderTurn, Error, AttachBuilderBackendInput> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: AttachBuilderBackendInput) =>
+      apiFetch<BuilderTurn>(`${builderSessionPath(sessionId)}/backend`, jsonRequest('POST', input)),
+    onSuccess: () => {
+      invalidateBuilderSession(qc, sessionId)
+      qc.invalidateQueries({ queryKey: builderKeys.sessions() })
+    },
+    onError: (error) => {
+      if (classifyBuilderError(error).kind === 'conflict' || classifyBuilderError(error).kind === 'turn_active') {
+        invalidateBuilderSession(qc, sessionId)
+      }
       toast.error(error.message)
     },
   })

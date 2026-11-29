@@ -24,6 +24,8 @@ interface PlanCardProps {
   proposal: BuilderProposal
   /** The builder cannot take actions right now (unavailable / archived). */
   disabled?: boolean
+  /** A project with no backend: opens the "Add a backend" dialog (NB-08g). Undefined hides it. */
+  onAddBackend?: () => void
 }
 
 function PlanSection({ title, icon, children }: { title: string; icon: string; children: ReactNode }) {
@@ -286,7 +288,7 @@ function EstimateLine({ sessionId, turnId, toolCallId }: { sessionId: string; tu
  * the plan as the brief and the same turn starts the first milestone. "Ask for changes" sends the
  * user's words back; "Back to questions" grants the agent one more round of questions.
  */
-export function PlanCard({ sessionId, turn, proposal, disabled }: PlanCardProps) {
+export function PlanCard({ sessionId, turn, proposal, disabled, onAddBackend }: PlanCardProps) {
   const { t } = useTranslation()
   const plan = useMemo(() => parsePlan(proposal.operation), [proposal.operation])
   const approve = useApproveBuilderPlan(sessionId)
@@ -388,6 +390,12 @@ export function PlanCard({ sessionId, turn, proposal, disabled }: PlanCardProps)
             )}
           </Button>
         )}
+        {onAddBackend && (
+          <Button size="sm" variant="outline" className="gap-2" disabled={locked} onClick={onAddBackend}>
+            <Icon name="database" size={14} />
+            {t('builder.page.addBackend.button')}
+          </Button>
+        )}
         {!editing && (
           <Button size="sm" variant={plan ? 'outline' : 'default'} className="gap-2" disabled={locked} onClick={() => setEditing(true)}>
             <Icon name="edit_note" size={14} />
@@ -411,6 +419,11 @@ export function PlanCard({ sessionId, turn, proposal, disabled }: PlanCardProps)
       {plan && (
         <p className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
           {t('builder.page.plan.approveHint')}
+        </p>
+      )}
+      {onAddBackend && (
+        <p className="text-[11.5px]" style={{ color: 'var(--text-tertiary)' }}>
+          {t('builder.page.addBackend.planHint')}
         </p>
       )}
     </section>

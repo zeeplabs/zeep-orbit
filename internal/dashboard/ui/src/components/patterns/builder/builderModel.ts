@@ -179,6 +179,12 @@ function toEntry(event: BuilderEvent, fixAttempt: number): ActivityEntry | null 
         ? { ...base, icon: 'history', tone: 'neutral', labelKey: 'revertTemplate' }
         : { ...base, icon: 'history', tone: 'neutral', labelKey: 'revert', params: { seq: seq ?? 0 } }
     }
+    case 'backend_attached':
+      return event.payload.build === 'failed' || event.payload.build === 'unavailable'
+        ? { ...base, icon: 'database', tone: 'warning', labelKey: 'backendAttachedBuildFailed' }
+        : { ...base, icon: 'database', tone: 'success', labelKey: 'backendAttached' }
+    case 'plan_dismissed':
+      return { ...base, icon: 'cancel', tone: 'neutral', labelKey: 'planDismissed' }
     default:
       return null
   }
@@ -275,6 +281,19 @@ export interface BuildSummary {
    * reloads once per build and never per poll.
    */
   reloadId: number
+}
+
+/**
+ * The seq of the newest completed attach_backend turn, or null. A version from before it cannot
+ * be restored: the workspace would lose the SDK files while the project has a backend (the server
+ * answers 400 for it, so the button is hidden instead).
+ */
+export function completedAttachSeq(turns: BuilderTurn[]): number | null {
+  let seq: number | null = null
+  for (const turn of turns) {
+    if (turn.kind === 'attach_backend' && turn.status === 'completed') seq = Math.max(seq ?? 0, turn.seq)
+  }
+  return seq
 }
 
 export function summarizeBuild(events: BuilderEvent[]): BuildSummary {
@@ -580,6 +599,9 @@ export const TURN_ERROR_CODES = [
   'internal_error',
   'unsupported_turn_kind',
   'revert_failed',
+  'attach_failed',
+  'overlay_conflict',
+  'attach_unavailable',
 ] as const
 
 export const TURN_LIMITS = ['max_steps', 'max_fix_iterations', 'max_turn_duration'] as const

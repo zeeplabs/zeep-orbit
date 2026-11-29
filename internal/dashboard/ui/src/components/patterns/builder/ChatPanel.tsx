@@ -25,6 +25,7 @@ import { AnsweredRoundBlock, QuestionCard } from './QuestionCard'
 import { TurnUsageLine } from './UsageSummary'
 import {
   BUDGET_CAPS,
+  completedAttachSeq,
   knownCode,
   proposalCardKind,
   TURN_ERROR_CODES,
@@ -53,6 +54,11 @@ interface ChatPanelProps {
   /** builder_settings.planning_mode from the status; '' while unknown. 'off' hides the planning UI. */
   planningMode: BuilderPlanningMode | ''
   onRestore: (turnSeq: number) => void
+  /**
+   * Opens the "Add a backend" dialog (NB-08). Set only for a project with no backend; the plan card
+   * then offers it next to "Approve". Undefined hides the action.
+   */
+  onAddBackend?: () => void
 }
 
 export function ChatPanel({
@@ -65,9 +71,12 @@ export function ChatPanel({
   actionsDisabled,
   planningMode,
   onRestore,
+  onAddBackend,
 }: ChatPanelProps) {
   const { t } = useTranslation()
   const usageByTurn = useMemo(() => new Map((usage?.turns ?? []).map((u) => [u.turn_id, u])), [usage])
+  // A version from before a completed attach cannot be restored (the server refuses it).
+  const attachSeq = useMemo(() => completedAttachSeq(session.turns), [session.turns])
   const scrollerRef = useRef<HTMLDivElement>(null)
   const stickRef = useRef(true)
 
@@ -111,7 +120,7 @@ export function ChatPanel({
             {t('builder.page.chat.empty')}
           </p>
         )}
-        {session.head_turn_seq > 0 && session.status !== 'archived' && (
+        {session.head_turn_seq > 0 && session.status !== 'archived' && attachSeq === null && (
           <div className="flex justify-center">
             <button
               type="button"
@@ -136,6 +145,8 @@ export function ChatPanel({
             active={active}
             actionsDisabled={actionsDisabled}
             onRestore={onRestore}
+            attachSeq={attachSeq}
+            onAddBackend={onAddBackend}
           />
         ))}
       </div>
@@ -204,13 +215,31 @@ interface TurnBlockProps {
   active: boolean
   actionsDisabled: boolean
   onRestore: (turnSeq: number) => void
+  /** Seq of the newest completed attach_backend turn; earlier versions cannot be restored. */
+  attachSeq: number | null
+  onAddBackend?: () => void
 }
 
-function TurnBlock({ sessionId, session, view, usage, currency, active, actionsDisabled, onRestore }: TurnBlockProps) {
+function TurnBlock({
+  sessionId,
+  session,
+  view,
+  usage,
+  currency,
+  active,
+  actionsDisabled,
+  onRestore,
+  attachSeq,
+  onAddBackend,
+}: TurnBlockProps) {
   const { t } = useTranslation()
   const { turn, segments } = view
   const live = isLiveTurn(turn)
-  const canRestore = turn.status === 'completed' && turn.commit_sha !== '' && session.status !== 'archived'
+  const canRestore =
+    turn.status === 'completed' &&
+    turn.commit_sha !== '' &&
+    session.status !== 'archived' &&
+    (attachSeq === null || turn.seq >= attachSeq)
   const isCurrent = turn.seq === session.head_turn_seq
 
   return (
@@ -223,6 +252,12 @@ function TurnBlock({ sessionId, session, view, usage, currency, active, actionsD
         <div className="flex justify-center">
           <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
             {t('builder.page.turn.revert', { seq: turn.seq })}
+          </span>
+        </div>
+      ) : turn.kind === 'attach_backend' ? (
+        <div className="flex justify-center">
+          <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+            {t('builder.page.turn.attach')}
           </span>
         </div>
       ) : null}
@@ -261,7 +296,7 @@ function TurnBlock({ sessionId, session, view, usage, currency, active, actionsD
       )}
 
       {turn.status === 'awaiting_confirmation' && turn.pending_proposal && (
-        <PendingCard sessionId={sessionId} turn={turn} disabled={actionsDisabled} />
+        <PendingCard sessionId={sessionId} turn={turn} disabled={actionsDisabled} onAddBackend={onAddBackend} />
       )}
 
       {turn.status === 'limit_reached' && (
@@ -312,7 +347,17 @@ function TurnBlock({ sessionId, session, view, usage, currency, active, actionsD
  * The card of a paused turn, chosen by the proposal's tool name; a backend change is the default.
  * Keyed by the tool call so a new round or a new plan starts from an empty card.
  */
-function PendingCard({ sessionId, turn, disabled }: { sessionId: string; turn: BuilderTurn; disabled: boolean }) {
+function PendingCard({
+  sessionId,
+  turn,
+  disabled,
+  onAddBackend,
+}: {
+  sessionId: string
+  turn: BuilderTurn
+  disabled: boolean
+  onAddBackend?: () => void
+}) {
   const proposal = turn.pending_proposal
   if (!proposal) return null
   switch (proposalCardKind(proposal)) {
@@ -334,6 +379,7 @@ function PendingCard({ sessionId, turn, disabled }: { sessionId: string; turn: B
           turn={turn}
           proposal={proposal}
           disabled={disabled}
+          onAddBackend={onAddBackend}
         />
       )
     default:
