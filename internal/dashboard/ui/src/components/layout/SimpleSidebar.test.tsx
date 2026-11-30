@@ -1,12 +1,12 @@
-import { describe, test, expect, vi } from 'vitest'
+import { describe, test, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import { MemoryRouter } from 'react-router-dom'
 import type { BuilderSession } from '@/lib/api'
 
-const sessions = vi.hoisted(() => ({ data: [] as unknown[] }))
+const sessions = vi.hoisted(() => ({ data: [] as unknown[], loaded: true }))
 vi.mock('@/lib/api', async (orig) => ({
   ...(await orig<typeof import('@/lib/api')>()),
-  useBuilderSessions: () => ({ data: sessions.data }),
+  useBuilderSessions: () => ({ data: sessions.loaded ? sessions.data : undefined, isSuccess: sessions.loaded }),
 }))
 
 import { SimpleSidebar, recentSessions } from './SimpleSidebar'
@@ -28,6 +28,10 @@ describe('recentSessions', () => {
 })
 
 describe('SimpleSidebar', () => {
+  beforeEach(() => {
+    sessions.loaded = true
+  })
+
   function setup() {
     return render(
       <MemoryRouter initialEntries={['/builder/b']}>
@@ -51,6 +55,28 @@ describe('SimpleSidebar', () => {
     setup()
     expect(screen.getByRole('link', { name: 'New project' })).toHaveAttribute('href', '/')
     expect(screen.getByText('footer')).toBeInTheDocument()
+  })
+
+  test('with no projects yet, "Recent" shows a placeholder instead of an empty list', () => {
+    sessions.data = []
+    setup()
+    const nav = screen.getByRole('navigation', { name: 'Recent' })
+    expect(within(nav).getByText('No projects yet')).toBeInTheDocument()
+    expect(within(nav).getByText(/your projects show up here/)).toBeInTheDocument()
+    expect(within(nav).queryByRole('link')).not.toBeInTheDocument()
+  })
+
+  test('no placeholder while the list is loading, and none when there are projects', () => {
+    sessions.data = []
+    sessions.loaded = false
+    const { unmount } = setup()
+    expect(screen.queryByTestId('recents-empty')).not.toBeInTheDocument()
+    unmount()
+
+    sessions.loaded = true
+    sessions.data = [s('a', '2026-01-01T00:00:00Z', 'Clinic app')]
+    setup()
+    expect(screen.queryByTestId('recents-empty')).not.toBeInTheDocument()
   })
 })
 
