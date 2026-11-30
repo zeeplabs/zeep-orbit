@@ -33,7 +33,8 @@ Commits only when the user asks (AGENTS.md section 2); one commit per task when 
 | T22 | Done for the new-project dialog; the home chat and the projects page still create without a name (the server then uses the suggestion) | `afc662f` |
 | T24 | Partial: chip and notices (failed, diverged, saved in Orbit only); Retry, Create repository and the per-turn commit link wait for T15 | `48b840c` |
 | T25 | Done | `9c22b6e` |
-| T1, T10, T15, T17, T18, T20, T27, T28 | Pending | |
+| T10 | Done without T1 (decided with the maintainer 2026-11-30: validated on a real organization through the next beta, with `github_sync` off by default). Not measured: GitHub write throttling, whether a new organization repository defaults to `main`. `Client.SetDefaultBranch` is called best effort from `createSessionRepo`; GitHub may refuse it on an empty repository | this branch |
+| T1, T15, T17, T18, T20, T27, T28 | Pending | |
 
 The "saved in Orbit only" notice (GHS-07) is dismissible for the browser session (`sessionStorage`), not per project.
 
@@ -320,11 +321,13 @@ T26 (independent)
 - The runner takes the repository lock with `TryLock`, calls `RetryManual` for a manual retry, and logs only the outcome and the reason.
 - The publish still locks `builder-publish:<session>`; switching it to the shared `builder-repo:<session>` prefix belongs to T17.
 
+**Built 2026-11-30 (deviations)**: the due scan only looks at `pending` rows, and nothing moved a `synced` repository back when its session got a new turn, so the runner first runs `MarkBehindPending` (synced rows whose head moved past `synced_sha` become pending). The tree reader skips `TreeExcluded` paths while reading, and applies the same limits `Diff` does, so node_modules or a build output cannot fill memory (the limit failure is still a `TreeLimitError`). Symlinks and other non-regular archive entries are skipped. The runner lives in `BuilderRuntime` and starts with the turn worker; it resolves the GitHub client on every pass (cached while the configuration is unchanged) and does nothing without an organization installation.
+
 **Done when**:
-- [ ] Two runners on one database push each session exactly once
-- [ ] A turn finishing while a sync runs is picked up on the next poll, in order
-- [ ] Shutdown does not leave a lock held
-- [ ] The engine starts only when the builder is wired; with the builder off the process behaves as today
+- [x] Two runners on one database push each session exactly once
+- [x] A turn finishing while a sync runs is picked up on the next poll, in order
+- [x] Shutdown does not leave a lock held
+- [x] The engine starts only when the builder is wired; with the builder off the process behaves as today
 - [ ] Full gate passes
 
 **Tests**: integration

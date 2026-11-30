@@ -50,6 +50,7 @@ import (
 	"github.com/zeeplabs/zeep-orbit/internal/agent/tools"
 	"github.com/zeeplabs/zeep-orbit/internal/builder"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
+	"github.com/zeeplabs/zeep-orbit/internal/githubsync"
 )
 
 // Environment variables read by the builder wiring.
@@ -100,7 +101,11 @@ type BuilderRuntime struct {
 	sandbox sandbox.Sandbox // the restoring wrapper, shared by handlers, tools and worker
 	signer  *builder.Signer
 	worker  *agent.Worker
-	log     *slog.Logger
+	// syncRunner mirrors turns to GitHub (ai-builder-github-sync T10); it
+	// starts and stops with the worker and only acts when github_sync is "auto".
+	syncRunner *githubsync.Runner
+	ghClients  githubSyncClientCache
+	log        *slog.Logger
 	// skills serves the enabled skills (built-ins plus custom) to every turn.
 	skills skills.Source
 
@@ -191,6 +196,11 @@ func NewBuilderRuntime(pool *db.Pool, cfg BuilderRuntimeConfig) (*BuilderRuntime
 		return nil, fmt.Errorf("builder: create worker: %w", err)
 	}
 	rt.worker = w
+	runner, err := rt.newSyncRunner()
+	if err != nil {
+		return nil, fmt.Errorf("builder: create github sync runner: %w", err)
+	}
+	rt.syncRunner = runner
 	return rt, nil
 }
 
@@ -278,11 +288,21 @@ func (rt *BuilderRuntime) Start(ctx context.Context) {
 	rt.cancel = cancel
 	rt.done = make(chan struct{})
 	done := rt.done
+	var wg sync.WaitGroup
+	wg.Add(2)
 	go func() {
-		defer close(done)
+		defer wg.Done()
 		if err := rt.worker.Run(runCtx); err != nil {
 			rt.log.Error("builder worker stopped with an error", "err", err)
 		}
+	}()
+	go func() {
+		defer wg.Done()
+		rt.syncRunner.Run(runCtx)
+	}()
+	go func() {
+		wg.Wait()
+		close(done)
 	}()
 }
 
