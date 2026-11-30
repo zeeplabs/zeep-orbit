@@ -48,6 +48,8 @@ var builderSessionRoutes = []builderRoute{
 	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/turns/" + bTurn + "/reject"},
 	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/preview-token"},
 	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/publish"},
+	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/repo"},
+	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/repo/sync"},
 	{http.MethodGet, "/dashboard/api/builder/sessions/" + bSID + "/download.zip"},
 }
 
