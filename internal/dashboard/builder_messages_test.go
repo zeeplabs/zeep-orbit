@@ -429,6 +429,8 @@ func TestSanitizeBuilderEventPayload(t *testing.T) {
 		{"proposal non-object dropped", "proposal", `{"operation":"free text"}`, `{}`},
 		{"budget_exceeded keeps only the reason", "budget_exceeded", `{"reason":"session_cost","message":"cap"}`, `{"reason":"session_cost"}`},
 		{"budget_warning keeps numbers only", "budget_warning", `{"cap":"month_cost","used":800,"limit":1000,"model":"x","user":"u"}`, `{"cap":"month_cost","limit":1000,"used":800}`},
+		{"backend_attached keeps scalars and drops the replaced list", "backend_attached", `{"mode":"new","app_id":"a1","build":"failed","replaced":["ORBIT_AGENT.md"],"tail":"x"}`, `{"app_id":"a1","build":"failed","mode":"new"}`},
+		{"plan_dismissed", "plan_dismissed", `{"reason":"backend_added","x":1}`, `{"reason":"backend_added"}`},
 		{"queued", "queued", `{}`, `{}`},
 		{"null payload", "turn_finished", `null`, `{}`},
 		{"empty payload", "turn_finished", ``, `{}`},
