@@ -215,3 +215,28 @@ func (e *bbEnv) withPokeBB() *atomic.Int32 {
 	})
 	return &n
 }
+
+// Found with the real builder: the store refused the revert but the handler answered 500.
+func TestBuilderRevert_AcrossACompletedAttachIs400AndTheAttachItselfIsAllowed(t *testing.T) {
+	e := newBBEnv(t)
+	sess := e.siteSession(t, e.owner, "Loja")
+	if w := e.attach(t, e.owner, sess.ID, `{"mode":"new"}`); w.Code != http.StatusAccepted {
+		t.Fatalf("attach: %d %s", w.Code, w.Body.String())
+	}
+	e.finishTurn(t, store.TurnCompleted, "sha-attach") // the worker would also set the backend
+
+	w := e.revert(t, e.owner, sess.ID, `{"turn_seq":0}`)
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("revert to before the attach: want 400, got %d: %s", w.Code, w.Body.String())
+	}
+	if got := bhErrorBody(t, w); got != "cannot revert across a backend change" {
+		t.Errorf("error = %q", got)
+	}
+	if n := e.turnCount(t, sess.ID); n != 1 {
+		t.Errorf("a refused revert must not create a turn: %d turns", n)
+	}
+	// The attach turn itself is a valid target: the SDK files are in that version.
+	if w := e.revert(t, e.owner, sess.ID, `{"turn_seq":1}`); w.Code != http.StatusAccepted {
+		t.Fatalf("revert to the attach turn: want 202, got %d: %s", w.Code, w.Body.String())
+	}
+}

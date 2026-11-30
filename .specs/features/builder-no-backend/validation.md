@@ -47,3 +47,21 @@ Recommendation that led to it: 2 now, then 1 when NB-08 lands. Reason: the measu
 ## Found while preparing the run (separate fix)
 
 `useStartBuilderProject` keeps a pending session keyed by `backendKey`, and `none` and `new` both map to `'new'`. If the first send fails and the user switches between "No backend" and "New backend", the retry would reuse the session created for the other choice. Fix: key it by the mode. Fixed together with the default (PR "chat home defaults back to a new backend").
+
+## T11f result (2026-11-30)
+
+One real-model run on the beta2 stack (images built from `develop` plus the planner change, real builder, OpenAI provider as configured there), driven through the HTTP API the UI uses. **One run, not a rate.**
+
+Brief: a bakery ingredient stock app with staff sign-in, on "No backend".
+
+| Step | Result |
+|---|---|
+| First turn | `ask_user` with the storage question ("Yes, it has to save information" / "No, a page that presents it") and a look question. [Certo] |
+| Answer "yes" | `propose_build_plan`. The summary says there is no backend yet and to "use the Add a backend button in the project header, and the data part is planned right after that". No "new project". [Certo] |
+| `POST .../backend {mode:new}` with the plan card pending | `202`; event `plan_dismissed`; turn 1 `completed`; attach turn ran overlay, commit, app creation, `npm install` (fell back from the stale lockfile) and build, all green; `backend_attached {mode:new, build:succeeded}`; session `idle`, `backend_origin = builder`, the app exists. The workspace holds `src/lib/orbit.ts`, `src/lib/storage.ts`, the `@zeeptech/orbit-client` dependency, a rendered `orbit.config.ts` and the replaced guide, in commit `turn 2`. [Certo] |
+| Planning message (plan-first) | Three data questions (shared or private list, units, history), none repeating what was known. The plan covers sign-in, ingredients and movements, and says "the presentation page stays as it is". [Certo] |
+| Approve and build | The agent had the backend tools in a session that started with none (`propose_backend_change`, confirmed). Milestone 1 built a sign-in page and an overview page, kept the existing sections, and typecheck, lint and build all passed. [Certo] |
+| Attach again | `409 session already has a backend`. [Certo] |
+| Revert to before the attach | **`500` (bug)**, expected `400`. Fixed; a handler test pins it. |
+
+Checked in the browser (pt-BR): the header of a no-backend project shows "Sem backend · Precisa guardar dados? · Adicionar backend" and the button opens the dialog (choice of new or existing app, three notes, cancel and confirm). Not checked: the whole flow through the UI (the plan message of the run above was sent by hand with the same text and `plan_first` the UI sends, so `usePlanAfterAttach` has only its unit tests), the plan card action, a second run, a company-template project (refused by design), the `existing` mode with a real app, and a failure of the real compensation (still only exercised with fakes).
