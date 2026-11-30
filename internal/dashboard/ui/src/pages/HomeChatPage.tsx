@@ -31,10 +31,10 @@ export default function HomeChatPage() {
   const recents = recentSessions(sessions, CONTINUE_LIMIT)
 
   const [prompt, setPrompt] = useState('')
-  // "New backend" stays the default: the real-model run of builder-no-backend (validation.md) showed
-  // that an app prompt on "No backend" ends in a plan that does not build the app, and a project
-  // cannot gain a backend yet. `?backend=none` opens the home on "No backend (a site)";
-  // `?backend=new` (the link in a project with no backend) on "New backend".
+  // "New backend" stays the default (decided with the T11h measurement in builder-no-backend
+  // validation.md): "No backend" now works for an app too (plan, Add a backend, data plan), but it
+  // costs an extra click and a planning round, and there is no usage data on which case is more
+  // common. `?backend=none` opens the home on "No backend (a site)"; `?backend=new` on "New backend".
   const [searchParams] = useSearchParams()
   const [backendValue, setBackendValue] = useState(searchParams.get('backend') === 'none' ? NO_BACKEND : NEW_BACKEND)
   const textareaRef = useRef<HTMLTextAreaElement>(null)

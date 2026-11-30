@@ -358,7 +358,8 @@ func TestBuildSystemPrompt_NoBackendPointsToAddABackend(t *testing.T) {
 	}
 	core := CorePrompt()
 	for _, want := range []string{
-		"the **Add a backend** button in the project header adds one",
+		"the button in the project header adds one (**Add a backend** in English, **Adicionar backend** in Portuguese)",
+		"**Adicionar backend** in Portuguese), and the saving part is planned right after",
 		"Never add the backend yourself",
 		"A project that gained a backend after it was started",
 		"the plan lists what to wire, not a rebuild",
