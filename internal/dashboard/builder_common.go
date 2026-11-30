@@ -316,6 +316,9 @@ type BuilderSessionView struct {
 	// Usage is the recorded cost of the session (builder_usage.go). Set by the
 	// list and detail routes only.
 	Usage *BuilderSessionUsage `json:"usage,omitempty"`
+	// Repo is the GitHub repository of the session; null when it has none
+	// (no builder_repos row). Set by the create, list and detail routes.
+	Repo *BuilderRepoView `json:"repo"`
 }
 
 func newBuilderSessionView(s *store.Session) BuilderSessionView {

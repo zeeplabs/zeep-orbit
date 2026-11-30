@@ -9,13 +9,16 @@ import { StatusPill } from '@/components/patterns/StatusPill'
 import {
   builderDownloadUrl,
   classifyBuilderError,
+  useBuilderGitHubStatus,
   usePublishBuilderSession,
   type BuilderPublishResult,
   type BuilderSessionDetail,
 } from '@/lib/api'
 import {
+  isPublishedUpToDate,
   knownCode,
   PUBLISH_REASONS,
+  publishConfigBlock,
   safeHttpsUrl,
   type BuildSummary,
   type PublishEvent,
@@ -32,6 +35,13 @@ interface SessionActionsProps {
   /** Rendered before Publish, in the same row (the brief button). */
   leading?: ReactNode
 }
+
+/** Integration page that fixes each configuration block (superadmin only; others are told to ask). */
+const CONFIG_BLOCK_FIX = {
+  github_not_configured: { reasonKey: 'builder.page.publish.disabled.configGithub', to: '/integracoes/github' },
+  not_organization: { reasonKey: 'builder.page.publish.disabled.configOrganization', to: '/integracoes/github' },
+  deploy_not_configured: { reasonKey: 'builder.page.publish.disabled.configDeploy', to: '/integracoes/github?tab=deploy' },
+} as const
 
 /** Publish + Download ZIP, with the reason when Publish is not available and its outcome. */
 export function SessionActions({
@@ -52,15 +62,24 @@ export function SessionActions({
   const archived = session.status === 'archived'
   const published = session.frontend_app_id !== null
   const hasProject = session.head_sha !== ''
-  const upToDate = published && session.published_sha !== '' && session.published_sha === session.head_sha
+  const upToDate = isPublishedUpToDate(session)
+  // One shared read (not per component): connecting GitHub or a provider enables the button on the
+  // next refresh. Still loading or failed blocks nothing; the publish route's 409 stays the guard.
+  const githubStatus = useBuilderGitHubStatus()
+  const configBlock = publishConfigBlock(githubStatus.data, published)
 
   let disabledReason: string | null = null
+  let configFix: { to: string } | null = null
   if (archived) disabledReason = t('builder.page.publish.disabled.archived')
   else if (unavailable) disabledReason = t('builder.page.publish.disabled.unavailable')
   else if (active || build.state === 'building') disabledReason = t('builder.page.publish.disabled.active')
   else if (session.status === 'awaiting_confirmation') disabledReason = t('builder.page.publish.disabled.awaiting')
   else if (!hasProject) disabledReason = t('builder.page.publish.disabled.nothing')
   else if (build.state === 'failed') disabledReason = t('builder.page.publish.disabled.buildFailed')
+  else if (configBlock) {
+    disabledReason = t(CONFIG_BLOCK_FIX[configBlock].reasonKey)
+    configFix = CONFIG_BLOCK_FIX[configBlock]
+  }
   else if (upToDate) disabledReason = t('builder.page.publish.disabled.upToDate')
 
   const publishing = publish.isPending || (publishEvent?.type === 'publish_started' && !result && !conflict)
@@ -142,6 +161,18 @@ export function SessionActions({
       {disabledReason && (
         <p id={reasonId} className="max-w-[360px] text-right text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
           {disabledReason}
+          {configFix && (
+            <>
+              {' '}
+              {githubStatus.data?.can_configure ? (
+                <Link to={configFix.to} className="underline-offset-2 hover:underline" style={{ color: 'var(--primary-text)' }}>
+                  {t('builder.page.publish.disabled.configureLink')}
+                </Link>
+              ) : (
+                t('builder.page.publish.disabled.askAdmin')
+              )}
+            </>
+          )}
         </p>
       )}
 

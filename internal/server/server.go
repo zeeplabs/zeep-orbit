@@ -447,6 +447,11 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 		r.With(dashboard.RequireAuth(pool)).Delete("/api/builder/skills/{name}", dashH.DeleteBuilderSkillConfig)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/templates", githubTemplatesH.ListBuilderTemplates)
 		r.With(dashboard.RequireAuth(pool)).Patch("/api/github/templates/{id}/builder", githubTemplatesH.SetBuilderEnabled)
+		// Repository name step (ai-builder-github-sync GHS-01/03): each call can
+		// cost a GitHub API request, so it shares the AI limiter, keyed by user.
+		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Get("/api/builder/github/repo-name", builderH.RepoName)
+		// Sync status for the wizard (GHS-07): database reads only, no GitHub call.
+		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/github/status", builderH.GitHubStatus)
 		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Post("/api/builder/sessions", builderH.CreateSession)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/sessions", builderH.ListSessions)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/sessions/{id}", builderH.GetSession)

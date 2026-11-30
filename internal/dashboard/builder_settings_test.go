@@ -180,7 +180,7 @@ func TestBuilderSettings_PutCreatesRowAndPersistsCaps(t *testing.T) {
 		SessionTokenCap: 200000, UserMonthlyTokenCap: 5000000,
 		MaxStepsPerTurn: 25, MaxFixIterations: 2, MaxTurnSeconds: 300, Configured: true,
 		BackendApprovalMode: "ask", PublishRLSGate: "warn", CostCurrency: "USD",
-		PlanningMode: "required",
+		PlanningMode: "required", GitHubSync: "auto",
 	}
 	got.UpdatedAt = nil
 	if got.UpdatedBy == nil || *got.UpdatedBy != super.ID {
@@ -686,5 +686,100 @@ func TestBuilderPrompt_ConcurrentPartialSavesDoNotLoseFields(t *testing.T) {
 	}
 	if active.Persona != "concurrent persona" || active.Rules != "concurrent rules" {
 		t.Fatalf("a field was lost: %+v", active)
+	}
+}
+
+// github_sync defaults to "auto", accepts "auto"/"off", merges on absent key
+// and is exposed in the settings read payload (GHS-17).
+func TestBuilderSettings_GitHubSyncDefaultAndMerge(t *testing.T) {
+	pool, h := builderSettingsTestPool(t)
+	super := mustCreateSuperadmin(t, pool)
+	put := func(body string) BuilderSettings {
+		t.Helper()
+		w := callBuilder(t, h.UpsertBuilderSettingsConfig, super, http.MethodPut, "/x", body)
+		if w.Code != http.StatusOK {
+			t.Fatalf("PUT %s: %d %s", body, w.Code, w.Body.String())
+		}
+		return decodeJSON[BuilderSettings](t, w)
+	}
+
+	if got := decodeJSON[BuilderSettings](t, callBuilder(t, h.GetBuilderSettingsConfig, super, http.MethodGet, "/x", "")); got.GitHubSync != "auto" {
+		t.Fatalf("default github_sync = %q, want auto", got.GitHubSync)
+	}
+	if got := put(`{"enabled":true}`); got.GitHubSync != "auto" {
+		t.Fatalf("first save must default github_sync to auto: %+v", got)
+	}
+	if got := put(`{"github_sync":" off "}`); got.GitHubSync != "off" || !got.Enabled {
+		t.Fatalf("github_sync off must apply and keep the rest: %+v", got)
+	}
+	if got := put(`{"max_steps_per_turn":12}`); got.GitHubSync != "off" || got.MaxStepsPerTurn != 12 {
+		t.Errorf("an unrelated update must leave github_sync untouched: %+v", got)
+	}
+	if got := decodeJSON[BuilderSettings](t, callBuilder(t, h.GetBuilderSettingsConfig, super, http.MethodGet, "/x", "")); got.GitHubSync != "off" {
+		t.Errorf("GET github_sync = %q, want off", got.GitHubSync)
+	}
+	if got := put(`{"github_sync":"auto"}`); got.GitHubSync != "auto" {
+		t.Errorf("github_sync back to auto: %+v", got)
+	}
+}
+
+// The first save may carry github_sync alone, and it is stored.
+func TestBuilderSettings_GitHubSyncFirstSave(t *testing.T) {
+	pool, h := builderSettingsTestPool(t)
+	super := mustCreateSuperadmin(t, pool)
+	w := callBuilder(t, h.UpsertBuilderSettingsConfig, super, http.MethodPut, "/x", `{"github_sync":"off"}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT: %d %s", w.Code, w.Body.String())
+	}
+	if got := decodeJSON[BuilderSettings](t, w); got.GitHubSync != "off" || got.Enabled {
+		t.Errorf("first save github_sync: %+v", got)
+	}
+}
+
+// Invalid github_sync values are a 400 in English and write nothing; a
+// non-superadmin cannot write it (403, no mutation).
+func TestBuilderSettings_GitHubSyncInvalidAndForbidden(t *testing.T) {
+	pool, h := builderSettingsTestPool(t)
+	super := mustCreateSuperadmin(t, pool)
+	admin := mustCreateRegularUser(t, pool)
+
+	for _, body := range []string{`{"github_sync":"on"}`, `{"github_sync":""}`, `{"github_sync":"OFF"}`, `{"github_sync":1}`, `{"github_sync":null}`} {
+		w := callBuilder(t, h.UpsertBuilderSettingsConfig, super, http.MethodPut, "/x", body)
+		if w.Code != http.StatusBadRequest {
+			t.Errorf("PUT %s: expected 400, got %d: %s", body, w.Code, w.Body.String())
+		}
+	}
+	w := callBuilder(t, h.UpsertBuilderSettingsConfig, super, http.MethodPut, "/x", `{"github_sync":"nope"}`)
+	if !strings.Contains(w.Body.String(), "github_sync must be 'auto' or 'off'") {
+		t.Errorf("error body = %s", w.Body.String())
+	}
+	if n := builderSettingsRowCount(t, pool); n != 0 {
+		t.Fatalf("rejected PUTs created the row (%d)", n)
+	}
+
+	if w := callBuilder(t, h.UpsertBuilderSettingsConfig, admin, http.MethodPut, "/x", `{"github_sync":"off"}`); w.Code != http.StatusForbidden {
+		t.Errorf("non-superadmin PUT: expected 403, got %d", w.Code)
+	}
+	if n := builderSettingsRowCount(t, pool); n != 0 {
+		t.Fatalf("forbidden PUT created the row (%d)", n)
+	}
+}
+
+// Changing github_sync is audit-logged with the new value.
+func TestBuilderSettings_GitHubSyncAudited(t *testing.T) {
+	pool, h := builderSettingsTestPool(t)
+	super := mustCreateSuperadmin(t, pool)
+	callBuilder(t, h.UpsertBuilderSettingsConfig, super, http.MethodPut, "/x", `{"github_sync":"off"}`)
+
+	entries, _, err := ListAuditLog(context.Background(), pool, AuditLogFilter{Action: "builder.settings.update"})
+	if err != nil {
+		t.Fatalf("ListAuditLog: %v", err)
+	}
+	var meta map[string]any
+	if len(entries) == 1 {
+		_ = json.Unmarshal(entries[0].Metadata, &meta)
+	}
+	if len(entries) != 1 || meta["github_sync"] != "off" {
+		t.Fatalf("expected one audit row carrying github_sync, got %+v", entries)
 	}
 }
