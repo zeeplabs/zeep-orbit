@@ -50,9 +50,14 @@ RUN apt-get update \
 RUN mkdir -p /work /opt/templates \
     && chown 1000:1000 /work
 
-# Default template, root-owned and read-only for the builder user. The daemon
-# copies it into /work/<session>/ on Init.
+# Built-in templates, root-owned and read-only for the builder user. The daemon
+# copies one into /work/<session>/ on Init: "default" for a project with a
+# backend, "site" for a project with none.
 COPY builder/templates/default /opt/templates/default
+COPY builder/templates/site /opt/templates/site
+# Added to a "site" workspace when a backend is attached later (NB-08): not a
+# template, never used by Init.
+COPY builder/templates/backend-overlay /opt/templates/backend-overlay
 
 WORKDIR /work
 VOLUME ["/work"]

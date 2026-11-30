@@ -8,7 +8,6 @@ import {
   UseMutationResult,
 } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { projectTitleFromPrompt } from './projectTitle'
 
 
 export interface ReferenceDef {
@@ -1956,7 +1955,7 @@ export type BuilderTurnStatus =
   | 'limit_reached'
   | 'budget_exceeded'
 
-export type BuilderTurnKind = 'chat' | 'revert'
+export type BuilderTurnKind = 'chat' | 'revert' | 'attach_backend'
 
 /** 'plan' turns only read and plan (ask_user, propose_build_plan); 'build' turns write code. */
 export type BuilderTurnMode = 'plan' | 'build'
@@ -1974,6 +1973,10 @@ export type BuilderTurnErrorCode =
   | 'internal_error'
   | 'unsupported_turn_kind'
   | 'revert_failed'
+  // attach_backend turns (agent/attach.go)
+  | 'attach_failed'
+  | 'overlay_conflict'
+  | 'attach_unavailable'
 
 /** `limit` of a limit_reached event: which cap ended the turn. */
 export type BuilderLimitKind = 'max_steps' | 'max_fix_iterations' | 'max_turn_duration'
@@ -2014,9 +2017,10 @@ export interface BuilderTurn {
 
 export interface BuilderSession {
   id: string
-  backend_app_id: string
-  /** 'builder' when the AI builder created the backend app together with the session. */
-  backend_origin: 'existing' | 'builder'
+  /** null for a project with no backend (backend_origin 'none'). */
+  backend_app_id: string | null
+  /** 'builder' when the AI builder created the backend app together with the session; 'none' when there is no backend. */
+  backend_origin: 'existing' | 'builder' | 'none'
   title: string
   template_kind: 'default' | 'github'
   template_id: string | null
@@ -2171,10 +2175,10 @@ export interface BuilderUsageRange {
 export const BUILDER_USAGE_LIMITS = { maxRangeDays: 366, defaultRangeDays: 30 } as const
 
 /** Body of POST /builder/sessions. Empty/absent template_id selects the built-in default template. */
-export type BuilderBackendChoice = { mode: 'new' } | { mode: 'existing'; app_id: string }
+export type BuilderBackendChoice = { mode: 'new' } | { mode: 'existing'; app_id: string } | { mode: 'none' }
 
 export interface CreateBuilderSessionInput {
-  /** 'new' makes the builder create an empty backend app with the session. */
+  /** 'new' makes the builder create an empty backend app with the session; 'none' makes a project with no backend (a site). */
   backend?: BuilderBackendChoice
   /** Legacy form of `backend: { mode: 'existing' }`; do not combine with `backend`. */
   backend_app_id?: string
@@ -2208,6 +2212,10 @@ export interface BuilderEventPayloads {
     changed?: boolean
     build?: 'succeeded' | 'failed' | 'unavailable' | string
   }
+  /** A backend attached to a project that had none (NB-08). */
+  backend_attached: { mode?: 'new' | 'existing' | string; app_id?: string; build?: 'succeeded' | 'failed' | 'unavailable' | string }
+  /** The pending plan or question card was ended because a backend was added instead. */
+  plan_dismissed: { reason?: string }
   turn_finished: { status?: BuilderTurnStatus | string; sha?: string }
   // Written by the proposal and publish handlers; only short scalar fields are served.
   proposal_confirmed: {
@@ -2328,10 +2336,22 @@ export type BuilderPlanAccess = 'public' | 'signed_in' | 'owner' | 'role'
 
 /** The propose_build_plan arguments (planning.Plan). Words only: tables are created later, by a backend plan. */
 export interface BuilderPlan {
+  /** The project's short name; absent on plans approved before titles existed. */
+  title?: string
   summary: string
   screens: { name: string; purpose: string }[]
   data: { table: string; holds: string; access: BuilderPlanAccess | string; access_note?: string }[]
-  look: { style?: string; colors?: string; ui_language?: string; reference?: string }
+  /** direction, type, density and motion are the visual direction the planner chooses; absent on plans approved before it existed. */
+  look: {
+    direction?: string
+    type?: string
+    density?: string
+    motion?: string
+    style?: string
+    colors?: string
+    ui_language?: string
+    reference?: string
+  }
   assumptions: string[]
   out_of_scope: string[]
   /** `done` only on a revision of an approved plan: what is already built. */
@@ -3368,7 +3388,7 @@ export interface StartBuilderProjectInput {
 }
 
 /**
- * Chat home flow: creates a session (title from the prompt) and posts the prompt as its
+ * Chat home flow: creates a session (the server names the project from the prompt) and posts the prompt as its
  * first message. If the message is refused (429, 4xx, a network error) the session just
  * created is kept and reused by the next attempt with the same backend choice, so a retry
  * never creates a second session or a second backend. Deleting it would archive the session
@@ -3386,16 +3406,15 @@ export function useStartBuilderProject(): UseMutationResult<
   return useMutation({
     mutationFn: async ({ prompt, backend, locale }: StartBuilderProjectInput) => {
       const content = prompt.trim()
-      const backendKey = backend.mode === 'existing' ? `existing:${backend.app_id}` : 'new'
+      const backendKey = backend.mode === 'existing' ? `existing:${backend.app_id}` : backend.mode
 
       let session: BuilderSession
       if (pending.current && pending.current.backendKey === backendKey) {
         session = pending.current.session
       } else {
-        const title = projectTitleFromPrompt(content)
         session = await apiFetch<BuilderSession>(
           `${BUILDER_BASE}/sessions`,
-          jsonRequest('POST', { backend, locale, ...(title ? { title } : {}) }),
+          jsonRequest('POST', { backend, locale, prompt: content }),
         )
         pending.current = { session, backendKey }
       }
@@ -3449,6 +3468,35 @@ export function useSendBuilderMessage(
       // BuilderPage shows a localized inline notice for a concurrent turn (409).
       if (classifyBuilderError(error).kind === 'turn_active') return
       if (input.milestone) invalidateBuilderSession(qc, sessionId)
+      toast.error(error.message)
+    },
+  })
+}
+
+/** Body of POST /builder/sessions/{id}/backend: a new backend app, or one of the user's own. */
+export type AttachBuilderBackendInput = { mode: 'new' } | { mode: 'existing'; app_id: string }
+
+/**
+ * Adds a backend to a project that has none (202 with the new attach_backend turn). The worker
+ * adds the SDK files, creates the app (mode new) and rebuilds. It also ends a pending plan or
+ * question card. 409: the project already has a backend or a turn is running, so the session is
+ * refreshed on error; 404: the app is not visible to the user.
+ */
+export function useAttachBuilderBackend(
+  sessionId: string,
+): UseMutationResult<BuilderTurn, Error, AttachBuilderBackendInput> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: AttachBuilderBackendInput) =>
+      apiFetch<BuilderTurn>(`${builderSessionPath(sessionId)}/backend`, jsonRequest('POST', input)),
+    onSuccess: () => {
+      invalidateBuilderSession(qc, sessionId)
+      qc.invalidateQueries({ queryKey: builderKeys.sessions() })
+    },
+    onError: (error) => {
+      if (classifyBuilderError(error).kind === 'conflict' || classifyBuilderError(error).kind === 'turn_active') {
+        invalidateBuilderSession(qc, sessionId)
+      }
       toast.error(error.message)
     },
   })
@@ -3543,6 +3591,25 @@ export function useAnswerBuilderQuestions(
       apiFetch<BuilderPlanningResult>(builderTurnPath(sessionId, turn, 'answers'), jsonRequest('POST', input)),
     onSettled: () => {
       invalidateBuilderSession(qc, sessionId)
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}
+
+/**
+ * Renames the project (PATCH). The server then keeps the name: a plan's proposed title never
+ * replaces it. The backend app keeps its technical name, which cannot change.
+ */
+export function useRenameBuilderSession(sessionId: string): UseMutationResult<BuilderSession, Error, string> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (title: string) =>
+      apiFetch<BuilderSession>(builderSessionPath(sessionId), jsonRequest('PATCH', { title })),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: builderKeys.session(sessionId) })
+      qc.invalidateQueries({ queryKey: builderKeys.sessions() })
     },
     onError: (error) => {
       toast.error(error.message)

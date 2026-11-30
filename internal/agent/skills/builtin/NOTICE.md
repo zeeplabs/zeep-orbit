@@ -1,7 +1,7 @@
 # Built-in skills: provenance and attributions
 
 Every built-in skill under this directory is authored or adapted for the Zeep
-Orbit AI Builder (React + Vite + TypeScript + plain CSS + `HashRouter`, with
+Orbit AI Builder (React + Vite + TypeScript + `HashRouter`, with
 the builder's own tools). Each `SKILL.md` records its provenance in the
 `source` frontmatter field. Skills that say "Written for the Orbit builder" are
 original work of this project.
@@ -21,6 +21,13 @@ expressed as CSS variables in the template's `src/index.css`; added the rule
 that the company design system and the template guide take precedence; removed
 references to screenshots, external fonts and hosts, and to other products;
 added motion, copy and quality-floor sections specific to this builder.
+
+Version 3 (builder-design-quality; version 2 was never released): rewritten from restraint to intent. It now
+starts from the APP BRIEF's Look (direction, type, density, motion), gives a
+range of directions with what each implies, system-font stacks instead of
+external fonts, composition and state rules, and motion with a purpose
+(page entry, state changes, feedback to actions, reduced-motion respected). The
+anti-tells list and the quality floor are kept.
 
 ## orbit-accessibility
 

@@ -179,6 +179,12 @@ function toEntry(event: BuilderEvent, fixAttempt: number): ActivityEntry | null 
         ? { ...base, icon: 'history', tone: 'neutral', labelKey: 'revertTemplate' }
         : { ...base, icon: 'history', tone: 'neutral', labelKey: 'revert', params: { seq: seq ?? 0 } }
     }
+    case 'backend_attached':
+      return event.payload.build === 'failed' || event.payload.build === 'unavailable'
+        ? { ...base, icon: 'database', tone: 'warning', labelKey: 'backendAttachedBuildFailed' }
+        : { ...base, icon: 'database', tone: 'success', labelKey: 'backendAttached' }
+    case 'plan_dismissed':
+      return { ...base, icon: 'cancel', tone: 'neutral', labelKey: 'planDismissed' }
     default:
       return null
   }
@@ -275,6 +281,19 @@ export interface BuildSummary {
    * reloads once per build and never per poll.
    */
   reloadId: number
+}
+
+/**
+ * The seq of the newest completed attach_backend turn, or null. A version from before it cannot
+ * be restored: the workspace would lose the SDK files while the project has a backend (the server
+ * answers 400 for it, so the button is hidden instead).
+ */
+export function completedAttachSeq(turns: BuilderTurn[]): number | null {
+  let seq: number | null = null
+  for (const turn of turns) {
+    if (turn.kind === 'attach_backend' && turn.status === 'completed') seq = Math.max(seq ?? 0, turn.seq)
+  }
+  return seq
 }
 
 export function summarizeBuild(events: BuilderEvent[]): BuildSummary {
@@ -524,6 +543,7 @@ export function parsePlan(args: unknown): BuilderPlan | null {
   if (milestones.length === 0) return null
   const look = record(a.look)
   return {
+    title: str(a.title),
     summary: str(a.summary),
     screens: list(a.screens)
       .map((s) => ({ name: str(s.name), purpose: str(s.purpose) }))
@@ -532,6 +552,10 @@ export function parsePlan(args: unknown): BuilderPlan | null {
       .map((d) => ({ table: str(d.table), holds: str(d.holds), access: str(d.access), access_note: str(d.access_note) || undefined }))
       .filter((d) => d.table !== ''),
     look: {
+      direction: str(look.direction) || undefined,
+      type: str(look.type) || undefined,
+      density: str(look.density) || undefined,
+      motion: str(look.motion) || undefined,
       style: str(look.style) || undefined,
       colors: str(look.colors) || undefined,
       ui_language: str(look.ui_language) || undefined,
@@ -575,6 +599,9 @@ export const TURN_ERROR_CODES = [
   'internal_error',
   'unsupported_turn_kind',
   'revert_failed',
+  'attach_failed',
+  'overlay_conflict',
+  'attach_unavailable',
 ] as const
 
 export const TURN_LIMITS = ['max_steps', 'max_fix_iterations', 'max_turn_duration'] as const

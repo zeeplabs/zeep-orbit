@@ -1,12 +1,20 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@/components/ui/icon'
 import { useApps, useBuilderSessions, useStartBuilderProject, type BuilderBackendChoice } from '@/lib/api'
 import { recentSessions } from '@/components/layout/SimpleSidebar'
 
 const NEW_BACKEND = '__new__'
-const SUGGESTION_KEYS = ['home.suggestion1', 'home.suggestion2', 'home.suggestion3', 'home.suggestion4'] as const
+const NO_BACKEND = '__none__'
+// Each chip shows a short title and fills the composer with the full example prompt, so the user
+// sees how much detail to give: who uses it, what it stores, who signs in, the look.
+const SUGGESTIONS = [
+  { title: 'home.suggestion1', prompt: 'home.suggestion1Prompt' },
+  { title: 'home.suggestion2', prompt: 'home.suggestion2Prompt' },
+  { title: 'home.suggestion3', prompt: 'home.suggestion3Prompt' },
+  { title: 'home.suggestion4', prompt: 'home.suggestion4Prompt' },
+] as const
 const CONTINUE_LIMIT = 3
 
 /**
@@ -23,7 +31,12 @@ export default function HomeChatPage() {
   const recents = recentSessions(sessions, CONTINUE_LIMIT)
 
   const [prompt, setPrompt] = useState('')
-  const [backendValue, setBackendValue] = useState(NEW_BACKEND)
+  // "New backend" stays the default (decided with the T11h measurement in builder-no-backend
+  // validation.md): "No backend" now works for an app too (plan, Add a backend, data plan), but it
+  // costs an extra click and a planning round, and there is no usage data on which case is more
+  // common. `?backend=none` opens the home on "No backend (a site)"; `?backend=new` on "New backend".
+  const [searchParams] = useSearchParams()
+  const [backendValue, setBackendValue] = useState(searchParams.get('backend') === 'none' ? NO_BACKEND : NEW_BACKEND)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
 
   const pending = start.isPending
@@ -32,7 +45,11 @@ export default function HomeChatPage() {
   function submit() {
     if (!canSend) return
     const backend: BuilderBackendChoice =
-      backendValue === NEW_BACKEND ? { mode: 'new' } : { mode: 'existing', app_id: backendValue }
+      backendValue === NO_BACKEND
+        ? { mode: 'none' }
+        : backendValue === NEW_BACKEND
+          ? { mode: 'new' }
+          : { mode: 'existing', app_id: backendValue }
     start.mutate(
       { prompt, backend, locale: i18n.language },
       { onSuccess: (session) => navigate(`/builder/${session.id}`) },
@@ -82,7 +99,7 @@ export default function HomeChatPage() {
           rows={3}
           placeholder={t('home.composerPlaceholder')}
           aria-describedby="home-prompt-hint"
-          className="block w-full resize-none border-0 bg-transparent p-0 text-base leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)]"
+          className="block max-h-64 min-h-[4.5rem] w-full resize-none overflow-y-auto border-0 bg-transparent p-0 text-base [field-sizing:content] leading-relaxed text-[var(--text-primary)] outline-none placeholder:text-[var(--text-tertiary)]"
         />
         <p id="home-prompt-hint" className="sr-only">
           {t('home.composerHint')}
@@ -97,6 +114,7 @@ export default function HomeChatPage() {
             className="min-w-0 max-w-[60%] truncate rounded-[8px] border border-[var(--border-strong)] bg-transparent px-2.5 py-1.5 text-[13px] text-[var(--text-secondary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <option value={NEW_BACKEND}>{t('builder.newSession.backendNew')}</option>
+            <option value={NO_BACKEND}>{t('home.backendNone')}</option>
             {apps.length > 0 && (
               <optgroup label={t('home.backendExistingGroup')}>
                 {apps.map((app) => (
@@ -121,15 +139,15 @@ export default function HomeChatPage() {
       </form>
 
       <ul aria-label={t('home.suggestionsLabel')} className="m-0 mt-5 flex list-none flex-wrap justify-center gap-2 p-0">
-        {SUGGESTION_KEYS.map((key) => (
-          <li key={key}>
+        {SUGGESTIONS.map(({ title, prompt: promptKey }) => (
+          <li key={title}>
             <button
               type="button"
-              onClick={() => fillSuggestion(t(key))}
+              onClick={() => fillSuggestion(t(promptKey))}
               disabled={pending}
               className="rounded-full border border-[var(--border)] bg-transparent px-3.5 py-1.5 text-[13px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--hover-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
             >
-              {t(key)}
+              {t(title)}
             </button>
           </li>
         ))}

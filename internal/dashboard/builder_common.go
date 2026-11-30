@@ -35,6 +35,8 @@ import (
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
 
+	"github.com/zeeplabs/zeep-orbit/internal/agent"
+	"github.com/zeeplabs/zeep-orbit/internal/agent/provider"
 	"github.com/zeeplabs/zeep-orbit/internal/agent/sandbox"
 	"github.com/zeeplabs/zeep-orbit/internal/agent/store"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
@@ -99,6 +101,15 @@ type BuilderHandlerConfig struct {
 	// DeployProviderFactory overrides how publish (T32) builds the deploy
 	// provider. nil in production (the Render provider); tests inject a fake.
 	DeployProviderFactory DeployProviderFactory
+	// NamingProvider returns the model client used to name a new project (title
+	// and backend name). Optional: nil, or a nil result, makes naming use the
+	// heuristic fallback.
+	NamingProvider func(ctx context.Context) provider.Provider
+	// SetAttachBackend, when set, receives the callback the turn worker runs for
+	// an attach_backend turn (NB-08). In production it is
+	// BuilderRuntime.SetAttachBackend: the runtime is built before the handler,
+	// so the handler hands the callback over when it is built.
+	SetAttachBackend func(agent.AttachFunc)
 }
 
 // BuilderHandler serves the /dashboard/api/builder/sessions* routes and the
@@ -116,6 +127,7 @@ type BuilderHandler struct {
 	dashboard     *Handler
 	previewSigner PreviewTokenSigner
 	deployFactory DeployProviderFactory
+	naming        func(ctx context.Context) provider.Provider
 }
 
 // NewBuilderHandler builds the handler. pool is the zeep_system pool (settings,
@@ -135,6 +147,7 @@ func NewBuilderHandler(pool *db.Pool, cfg BuilderHandlerConfig) *BuilderHandler 
 		dashboard:     cfg.Dashboard,
 		previewSigner: cfg.PreviewSigner,
 		deployFactory: cfg.DeployProviderFactory,
+		naming:        cfg.NamingProvider,
 	}
 	if h.logger == nil {
 		h.logger = zap.NewNop()
@@ -144,6 +157,9 @@ func NewBuilderHandler(pool *db.Pool, cfg BuilderHandlerConfig) *BuilderHandler 
 	}
 	if h.healthTimeout <= 0 {
 		h.healthTimeout = defaultBuilderHealthTimeout
+	}
+	if cfg.SetAttachBackend != nil {
+		cfg.SetAttachBackend(h.attachBackend)
 	}
 	return h
 }
@@ -275,8 +291,9 @@ func (h *BuilderHandler) decodeBuilderBody(w http.ResponseWriter, r *http.Reques
 // BuilderSessionView is the API shape of a session. It carries no chat content
 // and no tokens of any kind.
 type BuilderSessionView struct {
-	ID              string    `json:"id"`
-	BackendAppID    string    `json:"backend_app_id"`
+	ID string `json:"id"`
+	// BackendAppID is null for a project with no backend (backend_origin "none").
+	BackendAppID    *string   `json:"backend_app_id"`
 	Title           string    `json:"title"`
 	TemplateKind    string    `json:"template_kind"`
 	TemplateID      *string   `json:"template_id"`
@@ -302,8 +319,12 @@ type BuilderSessionView struct {
 }
 
 func newBuilderSessionView(s *store.Session) BuilderSessionView {
+	var backendID *string
+	if s.BackendAppID != "" {
+		backendID = &s.BackendAppID
+	}
 	return BuilderSessionView{
-		ID: s.ID, BackendAppID: s.BackendAppID, Title: s.Title,
+		ID: s.ID, BackendAppID: backendID, Title: s.Title,
 		TemplateKind: s.TemplateKind, TemplateID: s.TemplateID, TemplateVersion: s.TemplateVersion,
 		PromptVersionID: s.PromptVersionID, Locale: s.Locale, Status: s.Status,
 		HeadSHA: s.HeadSHA, HeadTurnSeq: s.HeadTurnSeq,
