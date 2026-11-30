@@ -65,3 +65,22 @@ Brief: a bakery ingredient stock app with staff sign-in, on "No backend".
 | Revert to before the attach | **`500` (bug)**, expected `400`. Fixed; a handler test pins it. |
 
 Checked in the browser (pt-BR): the header of a no-backend project shows "Sem backend · Precisa guardar dados? · Adicionar backend" and the button opens the dialog (choice of new or existing app, three notes, cancel and confirm). Not checked: the whole flow through the UI (the plan message of the run above was sent by hand with the same text and `plan_first` the UI sends, so `usePlanAfterAttach` has only its unit tests), the plan card action, a second run, a company-template project (refused by design), the `existing` mode with a real app, and a failure of the real compensation (still only exercised with fakes).
+
+## T11h result (2026-11-30)
+
+Five briefs on "No backend", run in parallel on the beta2 stack (same images as the T11f run, real builder, OpenAI provider), driven through the HTTP API. The harness answered the questions (the storage question with "yes" for apps and "no" for sites, every other question with "decide for me"), approved the site plans, and for apps called `POST .../backend {mode:new}` while the plan card was pending, then sent the planning message of the UI (plan-first). **One run per brief, not a rate.**
+
+| Brief | Path | Result |
+|---|---|---|
+| S1 yoga studio (en, site) | questions, plan, approve, milestone 1 | typecheck, lint and build green; the plan says booking would need a backend, added later with **Add a backend** [Certo] |
+| S2 pizzeria menu (pt-BR, site) | questions, plan, approve, milestone 1 | green; everything in Portuguese; the plan does not offer a backend, because ordering goes through WhatsApp [Certo] |
+| A1 bike shop customers (en, app) | plan (no question), attach, data plan | the static plan says there is no backend yet and points to **Add a backend**; attach and rebuild green; the data plan lists sign-in and customer list, then repairs [Certo] |
+| A2 clinic booking (en, app) | plan (no question), attach, data plan | same; the data plan has the appointments table, booking and the staff agenda [Certo] |
+| A3 bakery stock (pt-BR, app) | storage question "yes", plan, attach, data plan | same; both plans in Portuguese [Certo] |
+
+Found: in the pt-BR plans the button is named **Add a backend** (English) while the pt-BR interface shows **Adicionar backend**. [Certo] The prompt now names it in both languages; one line in `core.md`, pinned by the prompt test. A first plan for an app can say that step one builds screens "as they will look" with empty states; here the attach came before approval, so nothing was built that way. [Incerto] what happens if a user approves that static plan and adds the backend later.
+
+Not measured: the same briefs through the UI, a user who approves the static plan of an app, the `existing` mode, and any usage data.
+
+**Decision (Julio, 2026-11-30): the default stays "New backend".** The path from "No backend" works for apps, but it costs an extra click and a planning round for the case that is probably the common one on a chat home about apps, and nothing here measures which case is more common. "No backend (a site)" stays one selection away.
+

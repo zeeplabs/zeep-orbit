@@ -42,7 +42,7 @@ A session with `backend_origin = none` can be given a backend once. After it, th
 - **NB-08f Audit.** `builder.session.backend.attach` with `backend_origin`, `backend_app_id` and the turn seq. No file content.
 - **NB-08g Planner path.** In a `none` session, when the user answers "yes, it stores data", the plan card (static part only, by T7) offers **Add a backend** next to Approve. Choosing it attaches a new backend and then continues planning for the data part, instead of telling the user to start a new project. The planner text "needs a new project with a backend" is replaced by "needs a backend; add one" once this ships. Attaching always needs the user's click: it creates an app, so the model never triggers it.
 - **NB-08h UI.** The builder header for a `none` session shows **Add a backend** (menu: new, or an existing app) in place of the "Start a project with a backend" link, with a confirmation that says what is created (an empty Orbit app, the SDK files, no data yet). The progress is the turn's, as for revert. Every string in `en.json` and `pt-BR.json`.
-- **NB-08i Default.** When NB-08a to NB-08h are merged and measured, the chat-home default returns to "No backend". The measurement repeats T9's five app briefs plus the "yes" answer, and counts how many end in an app. That change is its own PR.
+- **NB-08i Default.** When NB-08a to NB-08h are merged and measured, the chat-home default returns to "No backend". The measurement repeats T9's five app briefs plus the "yes" answer, and counts how many end in an app. That change is its own PR. **Outcome (T11h, 2026-11-30): measured and not flipped; the default stays "New backend" (see validation.md).**
 
 ### Decisions (confirmed by the maintainer 2026-11-27, all three as recommended)
 
