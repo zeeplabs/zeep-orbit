@@ -34,7 +34,8 @@ Commits only when the user asks (AGENTS.md section 2); one commit per task when 
 | T24 | Partial: chip and notices (failed, diverged, saved in Orbit only); Retry, Create repository and the per-turn commit link wait for T15 | `48b840c` |
 | T25 | Done | `9c22b6e` |
 | T10 | Done without T1 (decided with the maintainer 2026-11-30: validated on a real organization through the next beta, with `github_sync` off by default). Not measured: GitHub write throttling, whether a new organization repository defaults to `main`. `Client.SetDefaultBranch` is called best effort from `createSessionRepo`; GitHub may refuse it on an empty repository | this branch |
-| T1, T15, T17, T18, T20, T27, T28 | Pending | |
+| T20 | Done. Metrics `builder_github_sync_total{result}` (result = the runner outcome: synced, pending, retry, rate_limited, failed, diverged, skipped, plus `error` for a pass that could not be accounted for; not the design's `noop`/`deferred` names), `builder_github_sync_pending`, `builder_github_sync_duration_seconds`, and `builder_github_write_requests_total` (counted per authenticated non-GET request in `internal/github`, so a commit is several). One log line per pass with session id, turn seq (-1 when no turn was reached), outcome, reason, attempt. The "pending over 15 minutes" warning counts from when a replica first saw the repository behind (no schema change; a restart restarts the clock). Proven end to end with the real client against a server that answers 500 with the token in the body | this branch |
+| T1, T15, T17, T18, T27, T28 | Pending | |
 
 The "saved in Orbit only" notice (GHS-07) is dismissible for the browser session (`sessionStorage`), not per project.
 

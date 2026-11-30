@@ -23,6 +23,8 @@ import (
 	"github.com/zeeplabs/zeep-orbit/internal/dashboard"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
 	"github.com/zeeplabs/zeep-orbit/internal/docs"
+	"github.com/zeeplabs/zeep-orbit/internal/github"
+	"github.com/zeeplabs/zeep-orbit/internal/githubsync"
 	"github.com/zeeplabs/zeep-orbit/internal/mcpserver"
 	"github.com/zeeplabs/zeep-orbit/internal/registry"
 )
@@ -47,6 +49,9 @@ var (
 
 func init() {
 	prometheus.MustRegister(httpRequestsTotal, httpRequestDuration, activeApps)
+	// GitHub sync of the AI builder (ai-builder-github-sync T20).
+	prometheus.MustRegister(githubsync.Collectors()...)
+	prometheus.MustRegister(github.Collectors()...)
 }
 
 // Server wraps the http.Server and its dependencies.

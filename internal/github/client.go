@@ -396,6 +396,7 @@ func (c *Client) doAuthenticated(ctx context.Context, method, url string, body [
 		client = &http.Client{Timeout: httpClientTimeout}
 	}
 
+	countWrite(method)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, nil, fmt.Errorf("github: request failed: %w", err)
