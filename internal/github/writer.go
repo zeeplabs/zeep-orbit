@@ -773,3 +773,67 @@ func (c *Client) FastForwardRef(ctx context.Context, owner, repo, branch, sha, e
 	}
 	return nil
 }
+
+// BranchCommit returns the commit branch of owner/repo points to and its
+// message (the GitHub sync engine reads the Orbit-Commit trailer from it).
+// exists=false when the branch, or the whole repository for an empty one, has
+// no such ref. A 404 on the commit itself is an error: a ref without a
+// readable commit is not something the caller can act on.
+func (c *Client) BranchCommit(ctx context.Context, owner, repo, branch string) (sha, message string, exists bool, err error) {
+	if err := validRepoRef(owner, repo, branch); err != nil {
+		return "", "", false, err
+	}
+	if branch == "" {
+		return "", "", false, errors.New("github: branch is required")
+	}
+	sha, exists, err = c.branchHead(ctx, owner, repo, branch)
+	if err != nil || !exists {
+		return "", "", false, err
+	}
+	resp, body, err := c.doAuthenticated(ctx, http.MethodGet, gitAPI(owner, repo, "commits/"+url.PathEscape(sha)), nil)
+	if err != nil {
+		return "", "", false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", false, fmt.Errorf("github: read commit: %w", apiStatusError(resp, body))
+	}
+	var parsed struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", "", false, errors.New("github: read commit: unexpected response")
+	}
+	return sha, parsed.Message, true, nil
+}
+
+// SetDefaultBranch makes branch the default branch of owner/repo
+// (PATCH /repos/{owner}/{repo}). GitHub may refuse it while the branch does not
+// exist yet (an empty repository): that is an error, not a silent success, so
+// the caller decides whether it matters.
+func (c *Client) SetDefaultBranch(ctx context.Context, owner, repo, branch string) error {
+	if err := validRepoRef(owner, repo, branch); err != nil {
+		return err
+	}
+	if branch == "" {
+		return errors.New("github: branch is required")
+	}
+	reqBody, err := json.Marshal(map[string]string{"default_branch": branch})
+	if err != nil {
+		return fmt.Errorf("github: marshal default-branch request body: %w", err)
+	}
+	u := fmt.Sprintf("%s/repos/%s/%s", githubAPIBaseURL, url.PathEscape(owner), url.PathEscape(repo))
+	resp, body, err := c.doAuthenticated(ctx, http.MethodPatch, u, reqBody)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %s/%s", ErrRepoNotFound, owner, repo)
+	default:
+		return fmt.Errorf("github: set default branch: %w", apiStatusError(resp, body))
+	}
+}

@@ -204,3 +204,49 @@ func TestBuilderCreateRepo_InitFailureCleanupUnchangedAndNoRepo(t *testing.T) {
 		t.Errorf("rows=%d githubCalls=%d, want 0 (no repo before the create can fail)", e.repoRowCount(t), e.gh.apiCalls())
 	}
 }
+
+// A repository the organization creates with another default branch is switched
+// to main; a refusal from GitHub is logged and never fails the creation.
+func TestBuilderCreateRepo_DefaultBranchNotMainIsSwitched(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		fail bool
+	}{{"switched", false}, {"refused", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newBPubEnv(t, bpubGitHubSync())
+			e.gh.newRepoBranch = "master"
+			e.gh.failSetDefault = tc.fail
+			w := e.createWithRepo(t, fmt.Sprintf(`{"backend_app_id":%q,"github_repo_name":"loja"}`, e.appA))
+			if w.Code != http.StatusCreated {
+				t.Fatalf("create: %d %s", w.Code, w.Body.String())
+			}
+			v := decodeJSON[BuilderSessionView](t, w)
+			if v.Repo == nil || v.Repo.State != githubsync.StatePending {
+				t.Fatalf("repo = %+v, want a pending repository either way", v.Repo)
+			}
+			e.gh.mu.Lock()
+			sets := append([]string(nil), e.gh.defaultBranchSets...)
+			e.gh.mu.Unlock()
+			if tc.fail && len(sets) != 0 {
+				t.Errorf("refused call recorded: %v", sets)
+			}
+			if !tc.fail && (len(sets) != 1 || sets[0] != "main") {
+				t.Errorf("default branch sets = %v, want [main]", sets)
+			}
+		})
+	}
+}
+
+// A repository that already defaults to main is left alone.
+func TestBuilderCreateRepo_DefaultBranchMainIsNotTouched(t *testing.T) {
+	e := newBPubEnv(t, bpubGitHubSync())
+	w := e.createWithRepo(t, fmt.Sprintf(`{"backend_app_id":%q,"github_repo_name":"loja"}`, e.appA))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	e.gh.mu.Lock()
+	defer e.gh.mu.Unlock()
+	if len(e.gh.defaultBranchSets) != 0 {
+		t.Errorf("default branch sets = %v, want none", e.gh.defaultBranchSets)
+	}
+}

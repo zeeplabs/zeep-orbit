@@ -161,10 +161,14 @@ func (h *BuilderHandler) createSessionRepo(ctx context.Context, sessionID, title
 		return fail(repoFailureReason(err))
 	}
 	if info.DefaultBranch != "" && info.DefaultBranch != "main" {
-		// The sync and publish flow assume main; there is no client call to
-		// change it, so make the mismatch visible.
-		log.Warn("builder repo: default branch is not main",
-			zap.String("repo", info.Name), zap.String("default_branch", info.DefaultBranch))
+		// The sync and publish flow assume main. Ask GitHub to make it the
+		// default; best effort, because GitHub may refuse while the branch does
+		// not exist yet (an empty repository). A refusal is logged and the
+		// creation goes on.
+		if err := client.SetDefaultBranch(ctx, owner, info.Name, "main"); err != nil {
+			log.Warn("builder repo: default branch is not main and could not be changed",
+				zap.String("repo", info.Name), zap.String("default_branch", info.DefaultBranch), zap.Error(err))
+		}
 	}
 
 	if _, err := syncStore.CreateRepo(ctx, sessionID, owner, info.Name, info.HTMLURL); err != nil {

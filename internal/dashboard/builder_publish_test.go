@@ -64,8 +64,14 @@ type bpubGitHub struct {
 	emptyRepo      bool // blobs answer 409 "empty" until the Contents API bootstrap ran
 	bootstrap      map[string]bool
 	archived       []string
-	repoGate       chan struct{} // when set, creating a repository waits for it
-	repoGateHit    chan struct{}
+	// newRepoBranch is the default_branch a created repository reports ("" is
+	// main); defaultBranchSets records the PATCH calls that set one, and
+	// failSetDefault makes them answer 422 like GitHub does for an empty repository.
+	newRepoBranch     string
+	defaultBranchSets []string
+	failSetDefault    bool
+	repoGate          chan struct{} // when set, creating a repository waits for it
+	repoGateHit       chan struct{}
 	// onRefCreate runs when the branch ref is created (the last step of a first
 	// push), before the answer.
 	onRefCreate func()
@@ -171,9 +177,13 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 			return bpubJSON(http.StatusUnprocessableEntity, `{"message":"Repository creation failed.","errors":[{"message":"name already exists on this account"}]}`)
 		}
 		g.repos[name] = &bpubRepo{}
+		branch := g.newRepoBranch
+		if branch == "" {
+			branch = "main"
+		}
 		return bpubJSON(http.StatusCreated, fmt.Sprintf(
-			`{"name":%q,"full_name":"acme-org/%s","html_url":"https://github.com/acme-org/%s","clone_url":"https://github.com/acme-org/%s.git","default_branch":"main","private":true}`,
-			name, name, name, name))
+			`{"name":%q,"full_name":"acme-org/%s","html_url":"https://github.com/acme-org/%s","clone_url":"https://github.com/acme-org/%s.git","default_branch":%q,"private":true}`,
+			name, name, name, name, branch))
 	}
 
 	if g.failRepoGet && r.Method == http.MethodGet && strings.HasPrefix(p, "/repos/acme-org/") {
@@ -194,6 +204,13 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 	switch {
 	case r.Method == http.MethodGet && tail == "":
 		return bpubJSON(http.StatusOK, fmt.Sprintf(`{"name":%q}`, name))
+
+	case r.Method == http.MethodPatch && tail == "" && body["default_branch"] != nil:
+		if g.failSetDefault {
+			return bpubJSON(http.StatusUnprocessableEntity, `{"message":"Cannot update default branch for an empty repository."}`)
+		}
+		g.defaultBranchSets = append(g.defaultBranchSets, fmt.Sprint(body["default_branch"]))
+		return bpubJSON(http.StatusOK, `{}`)
 
 	case r.Method == http.MethodPatch && tail == "":
 		g.archived = append(g.archived, name)
