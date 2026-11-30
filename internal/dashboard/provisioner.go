@@ -1048,7 +1048,7 @@ func provisionZeepSystemOnce(ctx context.Context, pool *db.Pool) error {
 			PRIMARY KEY (session_id, local_sha)
 		)`,
 		`ALTER TABLE zeep_system.builder_settings
-		   ADD COLUMN IF NOT EXISTS github_sync TEXT NOT NULL DEFAULT 'auto'
+		   ADD COLUMN IF NOT EXISTS github_sync TEXT NOT NULL DEFAULT 'off'
 		   CHECK (github_sync IN ('auto', 'off')),
 		   ADD COLUMN IF NOT EXISTS github_sync_backoff_until TIMESTAMPTZ`,
 		`ALTER TABLE zeep_system.builder_sessions

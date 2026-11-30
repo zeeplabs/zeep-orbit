@@ -379,7 +379,7 @@ type bpubEnv struct {
 	gh     *bpubGitHub
 	render *bpubRender
 	sb     *bpubSandbox
-	// githubSync is whether the env keeps builder_settings.github_sync = 'auto'
+	// githubSync is whether the env sets builder_settings.github_sync = 'auto'
 	// for session(); see bpubGitHubSync.
 	githubSync bool
 }
@@ -393,7 +393,7 @@ type bpubEnvConfig struct {
 
 func bpubNoGitHub() bpubOption { return func(c *bpubEnvConfig) { c.noGitHub = true } }
 
-// bpubGitHubSync keeps builder_settings.github_sync = 'auto' for sessions made
+// bpubGitHubSync sets builder_settings.github_sync = 'auto' (the default is off) for sessions made
 // through e.session(), so CreateSession creates the project's repository (T14).
 // session() turns it off otherwise: the publish tests exercise the legacy flow,
 // which creates the repository itself. Direct e.create calls always see the
@@ -411,6 +411,12 @@ func newBPubEnv(t *testing.T, opts ...bpubOption) *bpubEnv {
 	e.sb = &bpubSandbox{bhFakeSandbox: e.fake}
 	ctx := context.Background()
 	e.githubSync = cfg.githubSync
+	if cfg.githubSync {
+		if _, err := e.pool.Exec(ctx, `INSERT INTO zeep_system.builder_settings (id, github_sync) VALUES (1, 'auto')
+			ON CONFLICT (id) DO UPDATE SET github_sync = 'auto'`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if !cfg.noGitHub {
 		seedInstalledGitHubConfig(t, e.pool, genTestKeyPEM(t))
 		if err := UpdateGitHubInstallation(ctx, e.pool, 999, "acme-org", time.Now()); err != nil {

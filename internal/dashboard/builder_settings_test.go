@@ -180,7 +180,7 @@ func TestBuilderSettings_PutCreatesRowAndPersistsCaps(t *testing.T) {
 		SessionTokenCap: 200000, UserMonthlyTokenCap: 5000000,
 		MaxStepsPerTurn: 25, MaxFixIterations: 2, MaxTurnSeconds: 300, Configured: true,
 		BackendApprovalMode: "ask", PublishRLSGate: "warn", CostCurrency: "USD",
-		PlanningMode: "required", GitHubSync: "auto",
+		PlanningMode: "required", GitHubSync: "off",
 	}
 	got.UpdatedAt = nil
 	if got.UpdatedBy == nil || *got.UpdatedBy != super.ID {
@@ -689,7 +689,7 @@ func TestBuilderPrompt_ConcurrentPartialSavesDoNotLoseFields(t *testing.T) {
 	}
 }
 
-// github_sync defaults to "auto", accepts "auto"/"off", merges on absent key
+// github_sync defaults to "off", accepts "auto"/"off", merges on absent key
 // and is exposed in the settings read payload (GHS-17).
 func TestBuilderSettings_GitHubSyncDefaultAndMerge(t *testing.T) {
 	pool, h := builderSettingsTestPool(t)
@@ -703,11 +703,11 @@ func TestBuilderSettings_GitHubSyncDefaultAndMerge(t *testing.T) {
 		return decodeJSON[BuilderSettings](t, w)
 	}
 
-	if got := decodeJSON[BuilderSettings](t, callBuilder(t, h.GetBuilderSettingsConfig, super, http.MethodGet, "/x", "")); got.GitHubSync != "auto" {
-		t.Fatalf("default github_sync = %q, want auto", got.GitHubSync)
+	if got := decodeJSON[BuilderSettings](t, callBuilder(t, h.GetBuilderSettingsConfig, super, http.MethodGet, "/x", "")); got.GitHubSync != "off" {
+		t.Fatalf("default github_sync = %q, want off", got.GitHubSync)
 	}
-	if got := put(`{"enabled":true}`); got.GitHubSync != "auto" {
-		t.Fatalf("first save must default github_sync to auto: %+v", got)
+	if got := put(`{"enabled":true}`); got.GitHubSync != "off" {
+		t.Fatalf("first save must default github_sync to off: %+v", got)
 	}
 	if got := put(`{"github_sync":" off "}`); got.GitHubSync != "off" || !got.Enabled {
 		t.Fatalf("github_sync off must apply and keep the rest: %+v", got)

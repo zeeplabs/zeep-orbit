@@ -59,14 +59,14 @@ type BuilderRepoView struct {
 }
 
 // githubSyncMode reads builder_settings.github_sync; no settings row means the
-// column default, "auto".
+// column default, "off": a superadmin turns the sync on.
 func (h *BuilderHandler) githubSyncMode(ctx context.Context) (string, error) {
 	var mode string
 	err := h.pool.QueryRow(ctx,
 		`SELECT github_sync FROM zeep_system.builder_settings WHERE id = 1`).Scan(&mode)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
-			return builderGitHubSyncAuto, nil
+			return builderDefaultGitHubSync, nil
 		}
 		return "", err
 	}

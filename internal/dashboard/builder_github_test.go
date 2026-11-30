@@ -270,7 +270,7 @@ func TestGitHubStatus_Reasons(t *testing.T) {
 		wantOrg    string
 		wantDeploy bool
 	}{
-		{"ok", nil, nil, "ok", "acme-org", true},
+		{"ok", []bpubOption{bpubGitHubSync()}, nil, "ok", "acme-org", true},
 		{"github_not_configured", []bpubOption{bpubNoGitHub()}, nil, "github_not_configured", "", true},
 		{"installation removed", nil, func(t *testing.T, e *bpubEnv) {
 			if _, err := e.pool.Exec(context.Background(), `UPDATE zeep_system.github_app_config SET installation_id = NULL`); err != nil {
@@ -292,7 +292,7 @@ func TestGitHubStatus_Reasons(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, "github_not_configured", "", true},
-		{"no deploy provider", []bpubOption{bpubNoDeploy()}, nil, "ok", "acme-org", false},
+		{"no deploy provider", []bpubOption{bpubGitHubSync(), bpubNoDeploy()}, nil, "ok", "acme-org", false},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

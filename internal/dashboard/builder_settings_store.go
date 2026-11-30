@@ -44,7 +44,7 @@ const (
 	builderDefaultPublishRLSGate      = BuilderRLSGateWarn
 	builderDefaultCostCurrency        = "USD"
 	builderDefaultPlanningMode        = BuilderPlanningRequired
-	builderDefaultGitHubSync          = BuilderGitHubSyncAuto
+	builderDefaultGitHubSync          = BuilderGitHubSyncOff
 )
 
 // GitHub sync modes (builder_settings.github_sync), ai-builder-github-sync
@@ -112,7 +112,7 @@ type BuilderSettings struct {
 	// PlanningModel is the model of Provider that answers plan-mode turns; ""
 	// means the provider row's model (ai-builder-economy).
 	PlanningModel string `json:"planning_model"`
-	// GitHubSync: "auto" (default) or "off" (see the constants).
+	// GitHubSync: "off" (default) or "auto" (see the constants).
 	GitHubSync string `json:"github_sync"`
 	// UpdatedBy and UpdatedAt are nil/zero while the row has never been saved.
 	UpdatedBy *string    `json:"updated_by"`
