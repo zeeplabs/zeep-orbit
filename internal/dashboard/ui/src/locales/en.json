@@ -1786,6 +1786,8 @@
   "nav.simple.projects": "My projects",
   "nav.simple.newProject": "New project",
   "nav.simple.recents": "Recent",
+  "nav.simple.recentsEmpty": "No projects yet",
+  "nav.simple.recentsEmptyHint": "Describe what you want in the chat and your projects show up here.",
   "nav.simple.untitled": "Untitled project",
   "nav.simple.mainNav": "Main navigation",
   "nav.simple.mobileNav": "Mobile navigation",
