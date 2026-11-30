@@ -347,13 +347,43 @@ func TestBuildSystemPrompt_CoreHasANoBackendSection(t *testing.T) {
 	}
 }
 
+// NB-08: a no-backend project can gain a backend, so neither the session context nor the rules may
+// send the user to a new project, and the planner must know how to plan the data part afterwards.
+func TestBuildSystemPrompt_NoBackendPointsToAddABackend(t *testing.T) {
+	sc := fullSession()
+	sc.BackendAppID, sc.BackendAppName, sc.NoBackend = "", "", true
+	out := BuildSystemPrompt("core", "", "", "", sc)
+	if !strings.Contains(out, "You cannot add a backend: the user does it with the Add a backend button in the project header.") {
+		t.Error("the session context must say that only the user adds a backend")
+	}
+	core := CorePrompt()
+	for _, want := range []string{
+		"the **Add a backend** button in the project header adds one",
+		"Never add the backend yourself",
+		"A project that gained a backend after it was started",
+		"the plan lists what to wire, not a rebuild",
+		"read its schema, do not assume tables exist",
+	} {
+		if !strings.Contains(core, want) {
+			t.Errorf("core.md must state %q", want)
+		}
+	}
+	for _, stale := range []string{"needs a new project with a backend", "needs a project with a backend and ask"} {
+		if strings.Contains(core, stale) {
+			t.Errorf("core.md still says %q, which is no longer true", stale)
+		}
+	}
+}
+
 func TestBuildSystemPrompt_CoreAsksWhetherANoBackendProjectStoresData(t *testing.T) {
 	core := CorePrompt()
 	for _, want := range []string{
 		`Static site: no accounts and no stored data`,
 		"ask one `ask_user` question about it",
 		`"No, a page that presents it" and "Yes, it has to save information"`,
-		"needs a new project with a backend",
+		"the user adds one with the **Add a backend** button on the plan card or in the project header",
+		"never tell the user to start a new project",
+		"never try to add the backend yourself",
 		"Never plan sign-in, tables, accounts or stored data in a project with no backend",
 	} {
 		if !strings.Contains(core, want) {

@@ -140,7 +140,7 @@ func renderSessionContext(c SessionContext) string {
 		"build plan. App UI copy follows it; code, identifiers and code comments stay in English.\n", locale)
 
 	if c.NoBackend {
-		b.WriteString("Backend: none. This project has no backend app and no API: do not call or invent one, do not read or write app data, and do not add sign-in. It is a static site.\n")
+		b.WriteString("Backend: none. This project has no backend app and no API: do not call or invent one, do not read or write app data, and do not add sign-in. It is a static site. You cannot add a backend: the user does it with the Add a backend button in the project header.\n")
 	} else if id, name := strings.TrimSpace(c.BackendAppID), strings.TrimSpace(c.BackendAppName); id != "" || name != "" {
 		fmt.Fprintf(&b, "Backend app: %s (id: %s)\n", orDash(name), orDash(id))
 	}
