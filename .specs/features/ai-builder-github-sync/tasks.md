@@ -34,7 +34,8 @@ Commits only when the user asks (AGENTS.md section 2); one commit per task when 
 | T24 | Partial: chip and notices (failed, diverged, saved in Orbit only); Retry, Create repository and the per-turn commit link wait for T15 | `48b840c` |
 | T25 | Done | `9c22b6e` |
 | T10 | Done without T1 (decided with the maintainer 2026-11-30: validated on a real organization through the next beta, with `github_sync` off by default). Not measured: GitHub write throttling, whether a new organization repository defaults to `main`. `Client.SetDefaultBranch` is called best effort from `createSessionRepo`; GitHub may refuse it on an empty repository | this branch |
-| T1, T15, T17, T18, T20, T27, T28 | Pending | |
+| T15 | Done on the dev branch (2026-11-30). `POST /api/builder/sessions/{id}/repo` (201 view; 400 invalid name with a reason; 409 with a reason: `repo_exists`, `already_published`, `sync_off`, `github_not_configured`, `not_organization`, `sync_in_progress`, `repo_name_taken`; 502 with a reason for a GitHub failure) and `POST .../repo/sync` (202 view; 409 `diverged` writes nothing, `no_repository`, `repo_not_created`, `sync_off`, `sync_in_progress`). A failed creation (no repository on GitHub) is replaced by the next create call. The routes take the project lock, so they exclude the runner and publish. | |
+| T1, T17, T18, T20, T27, T28 | Pending | |
 
 The "saved in Orbit only" notice (GHS-07) is dismissible for the browser session (`sessionStorage`), not per project.
 
@@ -552,7 +553,7 @@ T26 (independent)
 ### T21: Frontend API hooks and types
 
 **What**: Types and hooks for `status`, `repo-name` (suggestion and availability), create repository, retry sync, and the `repo` field of the session; the session polling refreshes the repo state.
-**Progress 2026-11-21**: the types (`BuilderRepo`, `BuilderGitHubStatus`, `BuilderRepoNameResult`, `github_sync`, `github_repo_name`) and the `useBuilderGitHubStatus` and `useBuilderRepoName` hooks are done. The create-repository and retry-sync hooks wait for T15's routes.
+**Progress 2026-11-21**: the types (`BuilderRepo`, `BuilderGitHubStatus`, `BuilderRepoNameResult`, `github_sync`, `github_repo_name`) and the `useBuilderGitHubStatus` and `useBuilderRepoName` hooks are done. The create-repository and retry-sync hooks wait for T15's routes, which now exist: both answer the `BuilderRepo` shape of `repo` (201/202) or `{error, reason}` (400/409/502), so the hooks need no new type.
 **Where**: `internal/dashboard/ui/src/lib/api.ts` and its tests
 **Depends on**: T12, T13, T15, T16
 **Reuses**: the existing React Query patterns and `useCreateBuilderSession`

@@ -147,6 +147,20 @@ func (s *PGStore) CreateRepoWithState(ctx context.Context, sessionID, owner, nam
 	return tag.RowsAffected() == 1, nil
 }
 
+// DeleteUncreated removes the row of a session whose repository was never
+// created on GitHub (state failed, empty html_url), so the create route can
+// record a fresh attempt. It reports whether a row was removed. A row that
+// points at a real repository is never touched.
+func (s *PGStore) DeleteUncreated(ctx context.Context, sessionID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM zeep_system.builder_repos
+		WHERE session_id = $1 AND state = $2 AND html_url = ''`, sessionID, StateFailed)
+	if err != nil {
+		return false, fmt.Errorf("githubsync: delete uncreated repo row: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // SessionArchived reports whether the builder session is archived
 // (builder_sessions.status = 'archived'). ErrNotFound when the session does
 // not exist.

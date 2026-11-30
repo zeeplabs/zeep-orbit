@@ -90,6 +90,9 @@ type BuilderHandlerConfig struct {
 	// without it (or on a replica without a worker) turns start on the next
 	// poll of whichever replica runs one.
 	Poke func()
+	// PokeSync wakes the GitHub sync runner (githubsync.Runner.Poke) after a
+	// repository is created or a retry is requested. Optional, like Poke.
+	PokeSync func()
 	// Dashboard is the dashboard Handler whose *ForUser schema paths apply a
 	// confirmed proposal (T27, origin "ai_builder"). Without it the proposal
 	// confirm route answers 503 "builder not configured".
@@ -124,6 +127,7 @@ type BuilderHandler struct {
 	githubHTTP    *http.Client
 	healthTimeout time.Duration
 	poke          func()
+	pokeSync      func()
 	dashboard     *Handler
 	previewSigner PreviewTokenSigner
 	deployFactory DeployProviderFactory
@@ -144,6 +148,7 @@ func NewBuilderHandler(pool *db.Pool, cfg BuilderHandlerConfig) *BuilderHandler 
 		githubHTTP:    cfg.GitHubHTTPClient,
 		healthTimeout: cfg.HealthTimeout,
 		poke:          cfg.Poke,
+		pokeSync:      cfg.PokeSync,
 		dashboard:     cfg.Dashboard,
 		previewSigner: cfg.PreviewSigner,
 		deployFactory: cfg.DeployProviderFactory,

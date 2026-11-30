@@ -276,7 +276,13 @@ func (e *Engine) onRateLimit(ctx context.Context, sessionID string, resetAt time
 // ErrRetryDiverged (the remote must be reconciled first) and any other state
 // with ErrRetryNotFailed. The caller holds the session lock.
 func (e *Engine) RetryManual(ctx context.Context, sessionID string) error {
-	repo, err := e.store.GetRepo(ctx, sessionID)
+	return RetryManual(ctx, e.store, sessionID)
+}
+
+// RetryManual is Engine.RetryManual over a bare Store, for callers that only
+// reset state (the retry route) and have no engine.
+func RetryManual(ctx context.Context, st Store, sessionID string) error {
+	repo, err := st.GetRepo(ctx, sessionID)
 	if err != nil {
 		return err
 	}
@@ -289,10 +295,10 @@ func (e *Engine) RetryManual(ctx context.Context, sessionID string) error {
 	}
 	// Attempts first: a crash in between leaves a failed row that can be
 	// retried again, never a pending one with its old counter.
-	if err := e.store.ResetAttempts(ctx, sessionID); err != nil {
+	if err := st.ResetAttempts(ctx, sessionID); err != nil {
 		return fmt.Errorf("githubsync: reset attempts: %w", err)
 	}
-	if err := e.store.SetState(ctx, sessionID, StatePending, ""); err != nil {
+	if err := st.SetState(ctx, sessionID, StatePending, ""); err != nil {
 		return fmt.Errorf("githubsync: set state: %w", err)
 	}
 	return nil
