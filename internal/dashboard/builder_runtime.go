@@ -248,6 +248,7 @@ func (rt *BuilderRuntime) HandlerConfig() BuilderHandlerConfig {
 		Sandbox:          rt.sandbox,
 		PreviewSigner:    rt.signer,
 		Poke:             rt.worker.Poke,
+		PokeSync:         rt.syncRunner.Poke,
 		NamingProvider:   rt.namingProvider,
 		SetAttachBackend: rt.SetAttachBackend,
 	}
