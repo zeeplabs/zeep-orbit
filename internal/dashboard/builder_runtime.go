@@ -37,6 +37,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -71,6 +72,7 @@ const (
 	maxTreeDepth       = 3
 	maxTreeLines       = 300
 	templateGuideFile  = "ORBIT_AGENT.md"
+	templateManifest   = "orbit-template.json"
 	providerUnavailMsg = "builder model provider is not available"
 )
 
@@ -105,6 +107,10 @@ type BuilderRuntime struct {
 	// providerHTTP is the SSRF-guarded client handed to the LLM adapter. Tests
 	// replace it; nothing outside this package can.
 	providerHTTP *http.Client
+
+	// attach is the attach_backend callback; the handler sets it (see
+	// SetAttachBackend). Read for every turn by prepareDeps.
+	attach atomic.Pointer[agent.AttachFunc]
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
@@ -212,6 +218,13 @@ func newBuilderToolRegistry(pool *db.Pool, sb sandbox.Sandbox, st *store.Store, 
 	return reg, nil
 }
 
+// SetAttachBackend sets the callback attach_backend turns run (the handler
+// owns the app creation, so it lives outside the runtime). Turns claimed before
+// it is set fail with attach_unavailable.
+func (rt *BuilderRuntime) SetAttachBackend(fn agent.AttachFunc) {
+	rt.attach.Store(&fn)
+}
+
 // HandlerConfig is the part of BuilderHandlerConfig that comes from the
 // runtime. On a nil runtime it is the zero config: untyped-nil Sandbox, no
 // store, no signer, no Poke (every builder route but status is then a 503).
@@ -221,11 +234,33 @@ func (rt *BuilderRuntime) HandlerConfig() BuilderHandlerConfig {
 		return BuilderHandlerConfig{}
 	}
 	return BuilderHandlerConfig{
-		Store:         rt.store,
-		Sandbox:       rt.sandbox,
-		PreviewSigner: rt.signer,
-		Poke:          rt.worker.Poke,
+		Store:            rt.store,
+		Sandbox:          rt.sandbox,
+		PreviewSigner:    rt.signer,
+		Poke:             rt.worker.Poke,
+		NamingProvider:   rt.namingProvider,
+		SetAttachBackend: rt.SetAttachBackend,
 	}
+}
+
+// namingProvider is the model client for project naming: the planning model when
+// the settings name one (cheaper), else the build model. nil when no provider
+// can be built, which makes naming use its fallback.
+func (rt *BuilderRuntime) namingProvider(ctx context.Context) provider.Provider {
+	s, err := GetBuilderSettings(ctx, rt.pool)
+	if err != nil {
+		rt.log.Warn("builder: read settings for project naming failed", "err", err)
+		return nil
+	}
+	if s.PlanningModel != "" {
+		if p := rt.resolvePlanningProvider(ctx, s.Provider, s.PlanningModel); p != nil {
+			return p
+		}
+	}
+	if p, ok := rt.buildProvider(ctx, s.Provider, ""); ok {
+		return p
+	}
+	return nil
 }
 
 // Start runs the turn worker in its own goroutine until ctx is cancelled or
@@ -292,6 +327,9 @@ func (rt *BuilderRuntime) prepareDeps(ctx context.Context, base agent.Deps) agen
 		ContextWindowTokens: s.ContextWindowTokens,
 	}
 	base.PlanningEnabled = s.PlanningMode != BuilderPlanningOff
+	if fn := rt.attach.Load(); fn != nil {
+		base.AttachBackend = *fn
+	}
 	base.Provider = rt.resolveProvider(ctx, s.Provider)
 	// The planning model only matters when it differs from the build model.
 	if s.PlanningModel != "" && s.PlanningModel != base.Provider.Model() {
@@ -391,6 +429,7 @@ func (unavailableProvider) Model() string { return "" }
 func (rt *BuilderRuntime) promptSource(ctx context.Context, s *store.Session) (agent.PromptInput, error) {
 	in := agent.PromptInput{Session: agent.SessionContext{
 		BackendAppID: s.BackendAppID,
+		NoBackend:    s.BackendOrigin == store.BackendOriginNone,
 		Locale:       s.Locale,
 	}}
 
@@ -408,6 +447,9 @@ func (rt *BuilderRuntime) promptSource(ctx context.Context, s *store.Session) (a
 	if err != nil {
 		return agent.PromptInput{}, err
 	}
+	if in.Session.NoBackend {
+		entries = skills.ForNoBackend(entries)
+	}
 	index, dropped := skills.RenderIndex(entries, agent.MaxSkillsIndexChars)
 	if len(dropped) > 0 {
 		// Only reachable when the index is over budget (for example after an
@@ -416,11 +458,13 @@ func (rt *BuilderRuntime) promptSource(ctx context.Context, s *store.Session) (a
 	}
 	in.SkillsIndex = index
 
-	var name string
-	if err := rt.pool.QueryRow(ctx, `SELECT name FROM zeep_system.apps WHERE id = $1`, s.BackendAppID).Scan(&name); err != nil {
-		rt.log.Warn("builder: backend app name unavailable for the prompt", "session", s.ID)
-	} else {
-		in.Session.BackendAppName = name
+	if s.BackendAppID != "" {
+		var name string
+		if err := rt.pool.QueryRow(ctx, `SELECT name FROM zeep_system.apps WHERE id = $1`, s.BackendAppID).Scan(&name); err != nil {
+			rt.log.Warn("builder: backend app name unavailable for the prompt", "session", s.ID)
+		} else {
+			in.Session.BackendAppName = name
+		}
 	}
 
 	sctx, cancel := context.WithTimeout(ctx, builderPromptScanTimeout)
@@ -433,6 +477,15 @@ func (rt *BuilderRuntime) promptSource(ctx context.Context, s *store.Session) (a
 		rt.log.Warn("builder: workspace scan for the prompt failed", "session", s.ID, "err", err)
 	}
 	in.TemplateGuide = scan.guide
+	// A declared UI kit goes first in the template section, so the size cap
+	// that trims the guide never cuts it.
+	block, kerr := scan.kitBlock()
+	if kerr != nil {
+		rt.log.Warn("builder: template ui_kit ignored", "session", s.ID, "err", kerr)
+	}
+	if block != "" {
+		in.TemplateGuide = block + "\n\n" + scan.guide
+	}
 	in.Session.FileTree = scan.tree
 
 	brief, err := rt.briefInput(ctx, s.ID, scan.brief)
@@ -487,6 +540,42 @@ type workspaceScan struct {
 	tree  string
 	// brief is the content of planning.BriefFileName, "" when absent.
 	brief string
+	// manifest is orbit-template.json, read up to agent.MaxKitManifestBytes+1
+	// (one byte over, so an oversized file is rejected rather than truncated).
+	manifest []byte
+	// files holds every listed regular file's path, to check a kit's paths.
+	files map[string]bool
+}
+
+// kitBlock returns the prompt block of the template's declared UI kit. It is ""
+// with no error when the template declares none. A declaration whose
+// components directory, tokens file or notes file is not in the workspace is an
+// error and yields no block.
+func (w workspaceScan) kitBlock() (string, error) {
+	if len(w.manifest) == 0 {
+		return "", nil
+	}
+	kit, err := agent.ParseUIKit(w.manifest)
+	if err != nil || kit == nil {
+		return "", err
+	}
+	if !w.files[kit.Tokens] {
+		return "", fmt.Errorf("ui_kit.tokens %q is not a file of the template", kit.Tokens)
+	}
+	if kit.Notes != "" && !w.files[kit.Notes] {
+		return "", fmt.Errorf("ui_kit.notes %q is not a file of the template", kit.Notes)
+	}
+	hasComponents := false
+	for name := range w.files {
+		if strings.HasPrefix(name, kit.Components+"/") {
+			hasComponents = true
+			break
+		}
+	}
+	if !hasComponents {
+		return "", fmt.Errorf("ui_kit.components %q has no files in the template", kit.Components)
+	}
+	return kit.PromptBlock(), nil
 }
 
 func scanWorkspaceArchive(r io.Reader) (guide, tree string, err error) {
@@ -541,6 +630,18 @@ func scanWorkspaceFiles(r io.Reader) (scan workspaceScan, err error) {
 			} else {
 				guide = strings.ToValidUTF8(string(b), "")
 			}
+		}
+		if scan.files == nil {
+			scan.files = map[string]bool{}
+		}
+		scan.files[name] = true
+		if name == templateManifest && scan.manifest == nil {
+			b, rerr := io.ReadAll(io.LimitReader(tr, agent.MaxKitManifestBytes+1))
+			if rerr != nil {
+				err = rerr
+				break
+			}
+			scan.manifest = b
 		}
 		if name == planning.BriefFileName && scan.brief == "" {
 			// One byte over the cap is read on purpose: an oversized file then

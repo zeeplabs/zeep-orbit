@@ -56,7 +56,9 @@ const (
 	// truncated.
 	MaxBriefChars = 6000
 
-	MaxSummaryChars     = 600
+	MaxSummaryChars = 600
+	// MaxPlanTitleChars bounds Plan.Title (the project's display name).
+	MaxPlanTitleChars   = 60
 	MaxScreens          = 20
 	MaxDataEntries      = 20
 	MaxAssumptions      = 15
@@ -66,6 +68,10 @@ const (
 	maxLineChars        = 240
 	maxMilestoneTitle   = 80
 	maxLookFieldChars   = 200
+	maxLookDirection    = 100
+	maxLookType         = 160
+	maxLookDensity      = 40
+	maxLookMotion       = 200
 	maxAccessNoteChars  = 160
 	maxOutOfScopeChars  = 160
 	maxUILanguageChars  = 40
@@ -74,7 +80,7 @@ const (
 
 // Access values of a data entry: who can reach the table.
 const (
-	AccessPublic   = "public"    // anyone, signed in or not
+	AccessPublic   = "public"    // no row protection: every account reads and edits it; a request still needs a signed-in account
 	AccessSignedIn = "signed_in" // any signed-in user
 	AccessOwner    = "owner"     // each user only their own rows
 	AccessRole     = "role"      // depends on the user's role (see the note)
@@ -172,11 +178,29 @@ type DataEntry struct {
 }
 
 // Look is how the app should look.
+//
+// Direction, Type, Density and Motion are the visual direction the planner
+// chooses from the audience and the job of the app (see
+// .specs/features/builder-design-quality). Style and Colors stay as the free
+// description of what the user asked for. Plans approved before these fields
+// existed have them empty and stay valid: only a new proposal must carry a
+// direction ([Plan.RequireLook]).
 type Look struct {
 	Style      string `json:"style,omitempty"`
 	Colors     string `json:"colors,omitempty"`
 	UILanguage string `json:"ui_language,omitempty"`
 	Reference  string `json:"reference,omitempty"`
+	// Direction names the visual direction in a few words, for example
+	// "editorial and calm" or "dense, operational". Free text, not an enum, so a
+	// company can say "our brand".
+	Direction string `json:"direction,omitempty"`
+	// Type is the typographic feel and pairing, system-font safe.
+	Type string `json:"type,omitempty"`
+	// Density is how tight the layout is: airy, balanced or compact.
+	Density string `json:"density,omitempty"`
+	// Motion says where movement goes and why (page entry, state change,
+	// feedback to an action), or that there is none.
+	Motion string `json:"motion,omitempty"`
 }
 
 // Milestone is one step of the plan, small enough to end in one visible build.
@@ -191,6 +215,9 @@ type Milestone struct {
 // Plan is the arguments of propose_build_plan and, once approved, the brief of
 // the session.
 type Plan struct {
+	// Title is the project's short display name. Optional when reading a stored
+	// plan, required when one is proposed ([Plan.RequireTitle]).
+	Title       string      `json:"title,omitempty"`
 	Summary     string      `json:"summary"`
 	Screens     []Screen    `json:"screens"`
 	Data        []DataEntry `json:"data"`
@@ -219,6 +246,9 @@ func ParsePlan(raw json.RawMessage) (*Plan, error) {
 	}
 
 	var err error
+	if p.Title, err = field("title", p.Title, 0, MaxPlanTitleChars); err != nil {
+		return nil, err
+	}
 	if p.Summary, err = field("summary", p.Summary, 1, MaxSummaryChars); err != nil {
 		return nil, err
 	}
@@ -272,6 +302,18 @@ func ParsePlan(raw json.RawMessage) (*Plan, error) {
 	if p.Look.Reference, err = field("look.reference", p.Look.Reference, 0, maxLookFieldChars); err != nil {
 		return nil, err
 	}
+	if p.Look.Direction, err = field("look.direction", p.Look.Direction, 0, maxLookDirection); err != nil {
+		return nil, err
+	}
+	if p.Look.Type, err = field("look.type", p.Look.Type, 0, maxLookType); err != nil {
+		return nil, err
+	}
+	if p.Look.Density, err = field("look.density", p.Look.Density, 0, maxLookDensity); err != nil {
+		return nil, err
+	}
+	if p.Look.Motion, err = field("look.motion", p.Look.Motion, 0, maxLookMotion); err != nil {
+		return nil, err
+	}
 	if p.Assumptions, err = lines("assumptions", p.Assumptions, MaxAssumptions, maxLineChars); err != nil {
 		return nil, err
 	}
@@ -300,6 +342,26 @@ func ParsePlan(raw json.RawMessage) (*Plan, error) {
 			n, MaxBriefChars, n-MaxBriefChars)
 	}
 	return &p, nil
+}
+
+// RequireTitle reports whether a plan being proposed carries a project title.
+// It is separate from [ParsePlan] for the same reason as [Plan.RequireLook]:
+// stored plans from before titles existed must keep decoding.
+func (p *Plan) RequireTitle() error {
+	if p.Title == "" {
+		return errors.New("title: required. Give the project a short name a person would use (2 to 5 words, in the user's language, not a sentence). Ask the user for a name only when the project is ambiguous or they want to choose one")
+	}
+	return nil
+}
+
+// RequireLook reports whether a plan being proposed names a visual direction.
+// It is not part of [ParsePlan]: ParsePlan also reads briefs approved before the
+// direction existed, and those must keep working.
+func (p *Plan) RequireLook() error {
+	if p.Look.Direction == "" {
+		return errors.New("look.direction: required. Choose a visual direction that fits what this app is for and who uses it (mood, and how it differs from a plain light page with one accent color), and fill look.type, look.density and look.motion to match. If the user asked for a style or colors, keep them in look.style and look.colors and make the direction agree with them")
+	}
+	return nil
 }
 
 // NextMilestone returns the 1-based index of the first milestone that is not

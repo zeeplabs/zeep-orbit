@@ -19,6 +19,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -42,11 +43,12 @@ type bhFakeSandbox struct {
 	files map[string]map[string]string // session id -> path -> content
 	n     int
 
-	health     sandbox.Health
-	healthErr  error
-	initErr    error
-	initErrOn  int // fail only the Nth Init call (1-based); 0 = every call
-	destroyErr error
+	health       sandbox.Health
+	healthErr    error
+	siteTemplate bool // the fake knows the "site" template
+	initErr      error
+	initErrOn    int // fail only the Nth Init call (1-based); 0 = every call
+	destroyErr   error
 
 	inits     []bhInitCall
 	destroyed []string
@@ -61,7 +63,7 @@ type bhInitCall struct {
 func newBHFakeSandbox() *bhFakeSandbox {
 	return &bhFakeSandbox{
 		files:  map[string]map[string]string{},
-		health: sandbox.Health{Capacity: 4, Version: "test", DefaultTemplateVersion: "7"},
+		health: sandbox.Health{Capacity: 4, Version: "test", DefaultTemplateVersion: "7", SiteTemplateVersion: "1"},
 	}
 }
 
@@ -96,6 +98,8 @@ func (f *bhFakeSandbox) Init(ctx context.Context, id string, tmpl sandbox.Templa
 	switch {
 	case tmpl.Name == "default":
 		f.files[id] = bhDefaultTemplateFiles()
+	case tmpl.Name == "site" && f.siteTemplate:
+		f.files[id] = map[string]string{"package.json": `{"name":"site-template"}` + "\n", "TEMPLATE_VERSION": "1\n", "src/App.tsx": "export default function App() { return null }\n"}
 	case tmpl.Name != "":
 		return sandbox.InitResult{}, &sandbox.Error{Status: http.StatusNotFound, Code: "unknown_template", Message: "unknown template"}
 	default:
@@ -168,6 +172,9 @@ func (f *bhFakeSandbox) Commit(context.Context, string, int, string) (sandbox.Co
 }
 func (f *bhFakeSandbox) Revert(context.Context, string, string, int) (sandbox.CommitResult, error) {
 	return sandbox.CommitResult{}, errors.New("bhFakeSandbox: Revert must not be called")
+}
+func (f *bhFakeSandbox) ApplyBackendOverlay(context.Context, string, string, map[string]string) (sandbox.OverlayResult, error) {
+	return sandbox.OverlayResult{}, errors.New("bhFakeSandbox: ApplyBackendOverlay must not be called")
 }
 func (f *bhFakeSandbox) Preview(string) http.Handler { return http.NotFoundHandler() }
 
@@ -370,6 +377,11 @@ func (e *bhEnv) del(t *testing.T, user *DashboardUser, id string) *httptest.Resp
 	return e.do(t, e.h.DeleteSession, user, http.MethodDelete, "/dashboard/api/builder/sessions/"+id, "", "id", id)
 }
 
+func (e *bhEnv) rename(t *testing.T, user *DashboardUser, id, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	return e.do(t, e.h.RenameSession, user, http.MethodPatch, "/dashboard/api/builder/sessions/"+id, body, "id", id)
+}
+
 func (e *bhEnv) sessionCount(t *testing.T) int {
 	t.Helper()
 	var n int
@@ -500,8 +512,8 @@ func TestBuilderCreate_ViewerCanCreate_RecordsVersionsLocaleAndTurn0(t *testing.
 	if got.PromptVersionID == nil || *got.PromptVersionID != pv.ID {
 		t.Errorf("prompt version not pinned: %+v want %s", got.PromptVersionID, pv.ID)
 	}
-	if got.BackendAppID != e.appA {
-		t.Errorf("backend app = %s, want %s", got.BackendAppID, e.appA)
+	if got.BackendAppID == nil || *got.BackendAppID != e.appA {
+		t.Errorf("backend app = %v, want %s", got.BackendAppID, e.appA)
 	}
 
 	// Owner is the caller, not anybody else.
@@ -1272,5 +1284,58 @@ func TestBuilderDetail_KeepsTheBriefProgressKeysOnce(t *testing.T) {
 		if n := strings.Count(w.Body.String(), `"`+key+`"`); n != 1 {
 			t.Errorf("detail has %q %d times, want 1", key, n)
 		}
+	}
+}
+
+func TestBuilderRename_SetsTitleLocksItAndAudits(t *testing.T) {
+	e := newBHEnv(t)
+	sess := e.createOK(t, e.owner, e.appA)
+
+	w := e.rename(t, e.owner, sess.ID, `{"title":"  Clinic agenda \u0007 "}`)
+	if w.Code != http.StatusOK {
+		t.Fatalf("want 200, got %d: %s", w.Code, w.Body.String())
+	}
+	var view BuilderSessionView
+	if err := json.Unmarshal(w.Body.Bytes(), &view); err != nil {
+		t.Fatal(err)
+	}
+	if view.Title != "Clinic agenda" {
+		t.Errorf("title = %q, want trimmed and control characters dropped", view.Title)
+	}
+	var locked bool
+	_ = e.pool.QueryRow(context.Background(),
+		`SELECT title_locked FROM zeep_system.builder_sessions WHERE id = $1`, sess.ID).Scan(&locked)
+	if !locked {
+		t.Error("a user rename must lock the title")
+	}
+	var n int
+	_ = e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM zeep_system.audit_log WHERE action = 'builder.session.rename' AND resource_id = $1`, sess.ID).Scan(&n)
+	if n != 1 {
+		t.Errorf("want one rename audit row, got %d", n)
+	}
+}
+
+func TestBuilderRename_RejectsBadTitlesAndOtherUsers(t *testing.T) {
+	e := newBHEnv(t)
+	sess := e.createOK(t, e.owner, e.appA)
+
+	for name, body := range map[string]string{
+		"empty":    `{"title":""}`,
+		"blank":    `{"title":"   "}`,
+		"too long": `{"title":"` + strings.Repeat("a", builderMaxTitleRunes+1) + `"}`,
+		"bad json": `{"title":`,
+	} {
+		if w := e.rename(t, e.owner, sess.ID, body); w.Code != http.StatusBadRequest {
+			t.Errorf("%s: want 400, got %d", name, w.Code)
+		}
+	}
+	for name, user := range map[string]*DashboardUser{"other": e.other, "viewer": e.viewer, "superadmin": e.super} {
+		if w := e.rename(t, user, sess.ID, `{"title":"mine now"}`); w.Code != http.StatusNotFound {
+			t.Errorf("%s: want 404, got %d", name, w.Code)
+		}
+	}
+	if w := e.get(t, e.owner, sess.ID); !strings.Contains(w.Body.String(), `"title":`+strconv.Quote(sess.Title)) {
+		t.Errorf("a rejected rename must leave the title alone: %s", w.Body.String())
 	}
 }

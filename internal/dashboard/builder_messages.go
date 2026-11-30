@@ -258,7 +258,11 @@ var builderEventFields = map[string]map[string]eventField{
 	"budget_warning":    {"cap": efStr(32), "used": efNum, "limit": efNum},
 	"error":             {"code": efStr(64)},
 	"revert":            {"to_turn_seq": efNum, "sha": efStr(64), "changed": efFlag, "build": efStr(16)},
-	"turn_finished":     {"status": efStr(32), "sha": efStr(64)},
+	// NB-08: a backend attached to a project that had none; the plan card that was
+	// pending is ended by the same transaction that creates the attach turn.
+	"backend_attached": {"mode": efStr(16), "app_id": efStr(64), "build": efStr(16)},
+	"plan_dismissed":   {"reason": efStr(32)},
+	"turn_finished":    {"status": efStr(32), "sha": efStr(64)},
 	// Planning (builder_planning.go). Answers are capped when written, and again
 	// here.
 	"questions_answered":      {"tool_call_id": efStr(128), "skipped": efFlag, "answers": efTextMap(builderAnswerEventChars)},

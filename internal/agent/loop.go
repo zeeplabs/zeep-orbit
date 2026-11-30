@@ -100,6 +100,9 @@ type Deps struct {
 	// Default tools.PreviewBuildBase: pass the same function the workspace
 	// tools were registered with.
 	PreviewBase func(sessionID string) string
+	// AttachBackend runs the backend step of an attach_backend turn. Nil makes
+	// such a turn fail with attach_unavailable.
+	AttachBackend AttachFunc
 	// Clock defaults to time.Now.
 	Clock func() time.Time
 	// Logger receives the raw errors that must never reach users or events.
@@ -271,6 +274,8 @@ func (r *run) run(ctx context.Context) (*outcome, error) {
 	case store.KindChat:
 	case store.KindRevert:
 		return r.runRevert(ctx)
+	case store.KindAttachBackend:
+		return r.runAttach(ctx)
 	default:
 		return &outcome{status: store.TurnFailed, code: CodeUnsupportedTurn}, nil
 	}
@@ -293,7 +298,7 @@ func (r *run) run(ctx context.Context) (*outcome, error) {
 		return &outcome{status: store.TurnCompleted, commit: true}, nil
 	}
 
-	pin := PromptInput{Session: SessionContext{BackendAppID: r.sess.BackendAppID, Locale: r.sess.Locale}}
+	pin := PromptInput{Session: SessionContext{BackendAppID: r.sess.BackendAppID, NoBackend: r.noBackend(), Locale: r.sess.Locale}}
 	if r.deps.Prompt != nil {
 		if pin, err = r.deps.Prompt(ctx, r.sess); err != nil {
 			r.log.Error("agent prompt source failed", "session", r.sess.ID, "err", err)

@@ -9,9 +9,13 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Icon } from '@/components/ui/icon'
 import { BriefButton } from '@/components/patterns/builder/BriefDrawer'
 import { ChatPanel } from '@/components/patterns/builder/ChatPanel'
+import { AddBackendDialog } from '@/components/patterns/builder/AddBackendDialog'
+import { BackendLink } from '@/components/patterns/builder/BackendLink'
 import { PreviewPanel } from '@/components/patterns/builder/PreviewPanel'
+import { ProjectTitleField } from '@/components/patterns/builder/ProjectTitleField'
 import { SessionActions } from '@/components/patterns/builder/SessionActions'
 import { SessionUsageStrip } from '@/components/patterns/builder/UsageSummary'
+import { usePlanAfterAttach } from '@/components/patterns/builder/usePlanAfterAttach'
 import {
   buildTurnViews,
   knownCode,
@@ -25,10 +29,12 @@ import {
   builderKeys,
   classifyBuilderError,
   isBuilderSessionActive,
+  useAttachBuilderBackend,
   useBuilderEvents,
   useBuilderSession,
   useBuilderSessionUsage,
   useBuilderStatus,
+  useRenameBuilderSession,
   useRevertBuilderSession,
   type BuilderEvent,
 } from '@/lib/api'
@@ -49,9 +55,13 @@ export default function BuilderPage() {
   const usageQuery = useBuilderSessionUsage(sessionId)
   const statusQuery = useBuilderStatus()
   const revert = useRevertBuilderSession(sessionId)
+  const rename = useRenameBuilderSession(sessionId)
+  const attach = useAttachBuilderBackend(sessionId)
   const [restoreSeq, setRestoreSeq] = useState<number | null>(null)
+  const [addBackendOpen, setAddBackendOpen] = useState(false)
 
   const session = sessionQuery.data
+  const planAfterAttach = usePlanAfterAttach(sessionId, session, statusQuery.data?.planning_mode ?? '')
   const events = eventsQuery.data?.events ?? NO_EVENTS
 
   const turnViews = useMemo(() => (session ? buildTurnViews(session.turns, events) : []), [session, events])
@@ -125,6 +135,23 @@ export default function BuilderPage() {
 
   const actionsDisabled = archived || unavailable
 
+  // Adding a backend (NB-08): only a project with none, made from the built-in template. A running
+  // turn blocks it (one turn at a time); a pending plan or question card does not, because the
+  // server ends the card in the same step.
+  const canAddBackend = session.backend_origin === 'none' && session.backend_app_id === null && session.template_kind === 'default'
+  const closeAddBackend = () => setAddBackendOpen(false)
+  const confirmAddBackend = (input: Parameters<typeof attach.mutate>[0]) =>
+    attach.mutate(input, {
+      onSuccess: () => {
+        planAfterAttach.arm()
+        closeAddBackend()
+      },
+      // A 409 means another tab got there first: the session was refreshed, so just close.
+      onError: (error) => {
+        if (classifyBuilderError(error).kind !== 'other') closeAddBackend()
+      },
+    })
+
   const closeRestore = () => setRestoreSeq(null)
   const confirmRestore = () => {
     if (restoreSeq === null) return
@@ -145,7 +172,13 @@ export default function BuilderPage() {
     <div className="flex flex-col p-6 max-md:p-4 lg:h-[calc(100vh-3.5rem)]">
       <PageHeader
         className="mb-4 lg:flex-nowrap"
-        title={session.title || t('builder.page.untitled')}
+        title={
+          <ProjectTitleField
+            value={session.title || t('builder.page.untitled')}
+            onSave={(next) => rename.mutate(next)}
+            saving={rename.isPending}
+          />
+        }
         subtitle={
           <span className="flex flex-wrap items-center gap-x-4 gap-y-1">
             <Link
@@ -156,14 +189,11 @@ export default function BuilderPage() {
               <Icon name="arrow_back" size={14} />
               {t('builder.page.back')}
             </Link>
-            <Link
-              to={`/apps/${encodeURIComponent(session.backend_app_id)}`}
-              className="inline-flex items-center gap-1 underline-offset-2 hover:underline"
-              style={{ color: 'var(--text-secondary)' }}
-            >
-              <Icon name="database" size={14} />
-              {t('builder.page.backendApp')}
-            </Link>
+            <BackendLink
+              backendAppId={session.backend_app_id}
+              onAdd={canAddBackend ? () => setAddBackendOpen(true) : undefined}
+              addDisabled={archived || unavailable || active}
+            />
             {session.backend_origin === 'builder' && (
               <span className="inline-flex items-center gap-1" style={{ color: 'var(--text-tertiary)' }}>
                 <Icon name="auto_awesome" size={14} />
@@ -228,6 +258,7 @@ export default function BuilderPage() {
             actionsDisabled={actionsDisabled}
             planningMode={statusQuery.data?.planning_mode ?? ''}
             onRestore={setRestoreSeq}
+            onAddBackend={canAddBackend && !active ? () => setAddBackendOpen(true) : undefined}
           />
         </div>
         <div className="min-h-0 lg:h-auto">
@@ -239,6 +270,13 @@ export default function BuilderPage() {
           />
         </div>
       </div>
+
+      <AddBackendDialog
+        open={addBackendOpen}
+        pending={attach.isPending}
+        onConfirm={confirmAddBackend}
+        onCancel={closeAddBackend}
+      />
 
       <ConfirmDialog
         open={restoreSeq !== null}

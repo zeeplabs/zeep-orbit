@@ -48,6 +48,12 @@ func (h *BuilderHandler) RevertSession(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "unknown turn_seq")
 		return
 	}
+	if errors.Is(err, store.ErrRevertAcrossBackend) {
+		// A version from before a completed attach would drop the SDK files while
+		// the project has a backend (NB-08).
+		h.writeError(w, http.StatusBadRequest, store.ErrRevertAcrossBackend.Error())
+		return
+	}
 	if !h.turnCreated(w, r, turn, err) {
 		return
 	}
