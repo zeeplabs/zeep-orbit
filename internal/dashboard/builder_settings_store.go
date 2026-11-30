@@ -44,6 +44,15 @@ const (
 	builderDefaultPublishRLSGate      = BuilderRLSGateWarn
 	builderDefaultCostCurrency        = "USD"
 	builderDefaultPlanningMode        = BuilderPlanningRequired
+	builderDefaultGitHubSync          = BuilderGitHubSyncOff
+)
+
+// GitHub sync modes (builder_settings.github_sync), ai-builder-github-sync
+// GHS-17: "auto" mirrors every builder session to a GitHub repository when
+// GitHub is connected to an organization, "off" disables the mirror.
+const (
+	BuilderGitHubSyncAuto = "auto"
+	BuilderGitHubSyncOff  = "off"
 )
 
 // Planning modes (builder_settings.planning_mode), ai-builder-planning spec
@@ -103,6 +112,8 @@ type BuilderSettings struct {
 	// PlanningModel is the model of Provider that answers plan-mode turns; ""
 	// means the provider row's model (ai-builder-economy).
 	PlanningModel string `json:"planning_model"`
+	// GitHubSync: "off" (default) or "auto" (see the constants).
+	GitHubSync string `json:"github_sync"`
 	// UpdatedBy and UpdatedAt are nil/zero while the row has never been saved.
 	UpdatedBy *string    `json:"updated_by"`
 	UpdatedAt *time.Time `json:"updated_at"`
@@ -131,6 +142,8 @@ type BuilderSettingsInput struct {
 	// PlanningModel: "" clears it, so a client that clears the field must send
 	// the key.
 	PlanningModel *string `json:"planning_model"`
+	// GitHubSync: "auto" or "off".
+	GitHubSync *string `json:"github_sync"`
 }
 
 func defaultBuilderSettings() *BuilderSettings {
@@ -144,6 +157,7 @@ func defaultBuilderSettings() *BuilderSettings {
 		PublishRLSGate:      builderDefaultPublishRLSGate,
 		CostCurrency:        builderDefaultCostCurrency,
 		PlanningMode:        builderDefaultPlanningMode,
+		GitHubSync:          builderDefaultGitHubSync,
 	}
 }
 
@@ -151,7 +165,7 @@ const builderSettingsCols = `enabled, provider, context_window_tokens, session_t
 	max_steps_per_turn, max_fix_iterations, max_turn_seconds, backend_approval_mode, publish_rls_gate,
 	updated_by::text, updated_at,
 	cost_currency, cost_currency_changed_at, session_cost_cap_micros, user_monthly_cost_cap_micros,
-	planning_mode, cost_caps_review_pending, planning_model`
+	planning_mode, cost_caps_review_pending, planning_model, github_sync`
 
 func scanBuilderSettings(row pgx.Row) (*BuilderSettings, error) {
 	var (
@@ -163,7 +177,7 @@ func scanBuilderSettings(row pgx.Row) (*BuilderSettings, error) {
 		&s.MaxStepsPerTurn, &s.MaxFixIterations, &s.MaxTurnSeconds, &s.BackendApprovalMode, &s.PublishRLSGate,
 		&updatedBy, &updatedAt,
 		&s.CostCurrency, &s.CostCurrencyChangedAt, &s.SessionCostCapMicros, &s.UserMonthlyCostCapMicros,
-		&s.PlanningMode, &s.CostCapsReviewPending, &s.PlanningModel); err != nil {
+		&s.PlanningMode, &s.CostCapsReviewPending, &s.PlanningModel, &s.GitHubSync); err != nil {
 		return nil, err
 	}
 	s.UpdatedBy = updatedBy
@@ -195,7 +209,7 @@ func UpsertBuilderSettings(ctx context.Context, pool *db.Pool, updatedBy string,
 		   (id, enabled, provider, context_window_tokens, session_token_cap, user_monthly_token_cap,
 		    max_steps_per_turn, max_fix_iterations, max_turn_seconds,
 		    backend_approval_mode, publish_rls_gate, updated_by, updated_at,
-		    cost_currency, session_cost_cap_micros, user_monthly_cost_cap_micros, planning_mode, planning_model)
+		    cost_currency, session_cost_cap_micros, user_monthly_cost_cap_micros, planning_mode, planning_model, github_sync)
 		 VALUES (1,
 		   COALESCE($1::boolean, false), COALESCE($2::text, $9), COALESCE($3::int, $10),
 		   COALESCE($4::bigint, 0), COALESCE($5::bigint, 0),
@@ -203,7 +217,7 @@ func UpsertBuilderSettings(ctx context.Context, pool *db.Pool, updatedBy string,
 		   COALESCE($15::text, $17), COALESCE($16::text, $18),
 		   $14::uuid, now(),
 		   COALESCE($19::text, $22), COALESCE($20::bigint, 0), COALESCE($21::bigint, 0),
-		   COALESCE($23::text, $24), COALESCE($25::text, ''))
+		   COALESCE($23::text, $24), COALESCE($25::text, ''), COALESCE($26::text, $27))
 		 ON CONFLICT (id) DO UPDATE SET
 		   enabled                = COALESCE($1::boolean, builder_settings.enabled),
 		   provider               = COALESCE($2::text,    builder_settings.provider),
@@ -225,6 +239,7 @@ func UpsertBuilderSettings(ctx context.Context, pool *db.Pool, updatedBy string,
 		   user_monthly_cost_cap_micros = COALESCE($21::bigint, builder_settings.user_monthly_cost_cap_micros),
 		   planning_mode                = COALESCE($23::text,   builder_settings.planning_mode),
 		   planning_model               = COALESCE($25::text,   builder_settings.planning_model),
+		   github_sync                  = COALESCE($26::text,   builder_settings.github_sync),
 		   cost_caps_review_pending     = CASE
 		     WHEN $20::bigint IS NOT NULL OR $21::bigint IS NOT NULL THEN false
 		     ELSE builder_settings.cost_caps_review_pending END
@@ -237,6 +252,7 @@ func UpsertBuilderSettings(ctx context.Context, pool *db.Pool, updatedBy string,
 		in.BackendApprovalMode, in.PublishRLSGate, builderDefaultApprovalMode, builderDefaultPublishRLSGate,
 		in.CostCurrency, in.SessionCostCapMicros, in.UserMonthlyCostCapMicros, builderDefaultCostCurrency,
 		in.PlanningMode, builderDefaultPlanningMode, in.PlanningModel,
+		in.GitHubSync, builderDefaultGitHubSync,
 	))
 	if err != nil {
 		return nil, fmt.Errorf("dashboard: upsert builder settings: %w", err)

@@ -137,7 +137,7 @@ func validateBuilderSettingsInput(in *BuilderSettingsInput) error {
 		in.UserMonthlyTokenCap == nil && in.MaxStepsPerTurn == nil && in.MaxFixIterations == nil && in.MaxTurnSeconds == nil &&
 		in.BackendApprovalMode == nil && in.PublishRLSGate == nil &&
 		in.CostCurrency == nil && in.SessionCostCapMicros == nil && in.UserMonthlyCostCapMicros == nil &&
-		in.PlanningMode == nil && in.PlanningModel == nil {
+		in.PlanningMode == nil && in.PlanningModel == nil && in.GitHubSync == nil {
 		return errors.New("no settings to update")
 	}
 	if in.Provider != nil {
@@ -212,6 +212,13 @@ func validateBuilderSettingsInput(in *BuilderSettingsInput) error {
 			return errors.New("planning_mode must be 'required', 'suggested' or 'off'")
 		}
 		in.PlanningMode = &m
+	}
+	if v := in.GitHubSync; v != nil {
+		m := strings.TrimSpace(*v)
+		if m != BuilderGitHubSyncAuto && m != BuilderGitHubSyncOff {
+			return errors.New("github_sync must be 'auto' or 'off'")
+		}
+		in.GitHubSync = &m
 	}
 	return nil
 }

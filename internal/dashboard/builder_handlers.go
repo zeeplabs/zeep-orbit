@@ -188,6 +188,10 @@ type createBuilderSessionRequest struct {
 	// Locale is the language of the user's UI (e.g. "pt-BR"); it defaults to
 	// the first tag of Accept-Language, then "en". The agent replies in it.
 	Locale string `json:"locale"`
+	// GitHubRepoName is the optional name of the project's GitHub repository
+	// (GHS-01). Empty means the suggestion derived from the title. Used only
+	// when GitHub sync is eligible; validated either way.
+	GitHubRepoName string `json:"github_repo_name"`
 }
 
 var builderLocalePattern = regexp.MustCompile(`^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8}){0,2}$`)
@@ -273,6 +277,8 @@ func (h *BuilderHandler) githubClient(ctx context.Context) (*github.Client, erro
 // src/orbit.config.ts inside the turn 0 commit, store that commit as the
 // initial snapshot. Any failure after the insert archives the session and
 // destroys the workspace, so a failed create leaves nothing usable behind.
+// Only then, when GitHub sync is eligible, the private repository is created
+// (createSessionRepo); that step cannot fail the create.
 func (h *BuilderHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	user, ok := h.requireBuilder(w, r)
 	if !ok {
@@ -312,6 +318,13 @@ func (h *BuilderHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 		locale = loc
 	}
 	templateID := strings.TrimSpace(req.TemplateID)
+	repoName := strings.TrimSpace(req.GitHubRepoName)
+	if repoName != "" {
+		if reason := validateRepoName(repoName); reason != "" {
+			h.writeError(w, http.StatusBadRequest, "invalid github_repo_name: "+reason)
+			return
+		}
+	}
 
 	// backendName is the app the generated project is wired to. An existing
 	// backend must already be visible to the caller (AFB-11: at least viewer;
@@ -497,7 +510,12 @@ func (h *BuilderHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sessionCommitted = true
-	writeJSON(w, http.StatusCreated, newBuilderSessionView(created))
+
+	// Last step and non-fatal (GHS-01..03): the session is already usable, so
+	// a repository problem is a failed builder_repos row, never a failed create.
+	view := newBuilderSessionView(created)
+	view.Repo = h.createSessionRepo(r.Context(), created.ID, created.Title, repoName)
+	writeJSON(w, http.StatusCreated, view)
 
 	h.audit(r.Context(), user, "builder.session.create", created.ID, created.Title,
 		map[string]string{"backend_app_id": created.BackendAppID, "backend_origin": created.BackendOrigin, "template_kind": created.TemplateKind}, r.RemoteAddr)
@@ -673,12 +691,18 @@ func (h *BuilderHandler) ListSessions(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, r, err)
 		return
 	}
+	repos, err := builderSessionsRepos(r.Context(), h.pool, ids)
+	if err != nil {
+		h.serverError(w, r, err)
+		return
+	}
 	out := make([]BuilderSessionListItem, 0, len(sessions))
 	for i := range sessions {
 		v := newBuilderSessionView(&sessions[i])
 		u := usage[v.ID]
 		u.Currency = settings.CostCurrency
 		v.Usage = &u
+		v.Repo = repos[v.ID]
 		p := progress[v.ID]
 		out = append(out, BuilderSessionListItem{
 			BuilderSessionView: v,
@@ -736,6 +760,10 @@ func (h *BuilderHandler) GetSession(w http.ResponseWriter, r *http.Request) {
 	}
 	detail := BuilderSessionDetail{BuilderSessionView: newBuilderSessionView(sess), Turns: make([]BuilderTurnView, 0, len(turns))}
 	if detail.Usage, err = h.sessionUsageSummary(r.Context(), sess); err != nil {
+		h.serverError(w, r, err)
+		return
+	}
+	if detail.Repo, err = h.sessionRepoView(r.Context(), sess.ID); err != nil {
 		h.serverError(w, r, err)
 		return
 	}

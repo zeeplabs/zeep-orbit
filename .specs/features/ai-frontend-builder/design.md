@@ -263,9 +263,11 @@ sequenceDiagram
 
 ### 12. Publish orchestration — `internal/dashboard/builder_publish.go`
 
+> **Superseded 2026-11-19 by `.specs/features/ai-builder-github-sync/design.md`** for repository creation and history granularity: the repository is created with the project, every turn is mirrored to `orbit/work`, and Publish fast-forwards `main` and creates the Render service. Projects published before that change keep the flow below (GHS-20).
+
 - **First publish**: preconditions (GitHub configured, deploy provider configured) → `CreateFrontendApp` record (`template` = builder template ref, `backend_app_id` = session's app) → `CreateEmptyRepo` → `Archive(HEAD)` → `CommitTree` (parent empty) → `setupSync` (existing, keeps parity: deploy key for local clone) → `attemptDeploy` (existing; build command / publish path from the builder template record) → store `published_sha`, `frontend_app_id` on the session.
 - **Republish**: `CommitTree` with `expectedParent = published_sha` → Render auto-deploys on push. `ErrRemoteMoved` → refuse with `409` "repository changed outside the builder" (no silent overwrite; resolution is a separate future feature).
-- GitHub history gets **one commit per publish** (tree snapshot), not one per turn. Turn-level history stays in the session.
+- ~~GitHub history gets **one commit per publish**~~ **Superseded 2026-11-19** (`ai-builder-github-sync`): one commit per finished turn on `orbit/work`; legacy published projects keep one commit per publish.
 - Failures reuse the frontend app's existing `failed` + retry semantics; the session code is untouched.
 
 ### 13. Prompt assembly — `internal/agent/prompt.go`
@@ -449,7 +451,7 @@ All error strings in API responses are English; UI localizes (AGENTS.md §4/§5)
 | Turn execution async (202 + worker) | Postgres queue with row lease + `SKIP LOCKED` | Turns take minutes; request-bound execution would hit proxy timeouts and die with the replica. |
 | Polling, not SSE | `GET events?after=` | Spec decision; no streaming infra; any replica serves it. |
 | One builder replica in P1 | Vertical scaling + `BUILDER_MAX_ACTIVE_SESSIONS` | Multi-instance needs per-instance addressing (StatefulSet DNS / instance registry); restore-from-snapshot already makes sessions portable, so adding it later doesn't change the data model. |
-| GitHub history granularity | One commit per publish | Git Data API cost per commit; turn history already lives in the session. |
+| GitHub history granularity | ~~One commit per publish~~ **Superseded 2026-11-19** by `ai-builder-github-sync`: one commit per turn on `orbit/work`, incremental | Original reason was Git Data API cost; the sync design commits only changed files (N+3 writes per turn) and measures throttling in spike S1. |
 | Feature flag | Off unless `BUILDER_URL` is set **and** `builder_settings.enabled` | Zero impact on existing installs; no new required env vars. |
 | Registry proxy as a separate container | Yes | It is the only component with internet access and the private registry token; merging it into the builder would put both in the code-execution environment. |
 

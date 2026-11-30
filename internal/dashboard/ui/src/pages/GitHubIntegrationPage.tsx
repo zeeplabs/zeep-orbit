@@ -36,6 +36,7 @@ import { authFetch, catalogModelsOf, isCatalogProvider, useBuilderCatalog } from
 import type { AIProviderKind, AIProviderStatus, AIProviderUpsertInput, GitHubTemplate } from '@/lib/api'
 import { aiProviderBaseUrlChanged, validateAIProviderBaseUrl } from '@/lib/aiProviderBaseUrl'
 import AIBuilderSettings from '@/pages/settings/AIBuilderSettings'
+import { GitHubSyncSection } from '@/pages/settings/GitHubSyncSection'
 
 interface GitHubStatus {
   connected: boolean
@@ -495,6 +496,8 @@ function GitHubConfigTab() {
           )}
         </div>
       </div>
+
+      <GitHubSyncSection />
 
       <Dialog open={showDisconnectDialog} onOpenChange={setShowDisconnectDialog}>
         <DialogContent className="max-w-[420px]">

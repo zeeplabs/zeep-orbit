@@ -51,6 +51,7 @@ import (
 	"github.com/zeeplabs/zeep-orbit/internal/db"
 	"github.com/zeeplabs/zeep-orbit/internal/deploy"
 	"github.com/zeeplabs/zeep-orbit/internal/github"
+	"github.com/zeeplabs/zeep-orbit/internal/githubsync"
 )
 
 // DeployProviderFactory builds the deploy provider publish uses. nil selects the
@@ -81,9 +82,10 @@ const (
 
 	// Limits of the tree read from the builder. They sit under the GitHub
 	// writer's own limits so the failure is a clear 422, not a GitHub error.
-	maxPublishFiles     = 4000
-	maxPublishTreeBytes = 80 << 20
-	maxPublishFileBytes = 20 << 20
+	// One definition, shared with the GitHub sync engine (githubsync).
+	maxPublishFiles     = githubsync.MaxTreeFiles
+	maxPublishTreeBytes = githubsync.MaxTreeBytes
+	maxPublishFileBytes = githubsync.MaxTreeFileBytes
 	// maxZipTreeBytes bounds the uncompressed size of the ZIP download.
 	maxZipTreeBytes = 256 << 20
 
@@ -250,7 +252,7 @@ func (h *BuilderHandler) Publish(w http.ResponseWriter, r *http.Request) {
 	sess = fresh
 
 	// ---- the tree: read before any side effect, so a builder failure is clean ----
-	files, err := h.readPublishTree(ctx, sess.ID)
+	files, err := h.readTreeAt(ctx, sess.ID, "")
 	if err != nil {
 		h.publishFailure(w, r, sess, "archive_failed", err)
 		return
@@ -625,41 +627,9 @@ type publishTreeError struct{ msg string }
 
 func (e *publishTreeError) Error() string { return "builder publish: " + e.msg }
 
-// treeExcluded reports whether an archive path never leaves the builder:
-// version control data and installed dependencies at any depth, the build
-// output (dist) and the builder's own bookkeeping (.orbit) at the project root,
-// and environment files, which may hold a secret the agent or the user wrote
-// (.env, .env.local, .env.production...; the .env.example family stays).
-// A source folder that happens to be named dist deeper in the tree is kept.
-func treeExcluded(name string) bool {
-	segs := strings.Split(name, "/")
-	for i, seg := range segs {
-		switch seg {
-		case ".git", "node_modules":
-			return true
-		case "dist", ".orbit":
-			if i == 0 {
-				return true
-			}
-		}
-	}
-	return isEnvFile(segs[len(segs)-1])
-}
-
-// isEnvFile reports whether a file name is a dotenv file that can hold values,
-// as opposed to a committed template of one. The match ignores case: ".ENV"
-// or ".Env.local" can hold the same secrets and would otherwise be published.
-func isEnvFile(base string) bool {
-	base = strings.ToLower(base)
-	if base != ".env" && !strings.HasPrefix(base, ".env.") {
-		return false
-	}
-	switch strings.TrimPrefix(base, ".env.") {
-	case "example", "sample", "template", "defaults":
-		return false
-	}
-	return true
-}
+// treeExcluded reports whether an archive path never leaves the builder. The
+// rules live in githubsync so the publish and the sync mirror agree on them.
+func treeExcluded(name string) bool { return githubsync.TreeExcluded(name) }
 
 // cleanTreePath normalizes a tar entry name; ok=false for an unsafe one
 // (absolute, or climbing out with "..").
@@ -675,9 +645,10 @@ func cleanTreePath(name string) (string, bool) {
 	return c, true
 }
 
-// readPublishTree reads the tree at the session HEAD from the builder.
-func (h *BuilderHandler) readPublishTree(ctx context.Context, sessionID string) ([]github.TreeFile, error) {
-	rc, err := h.sandbox.Archive(ctx, sessionID, "")
+// readTreeAt reads the tree of the session at a commit from the builder; an
+// empty sha means HEAD. Publish and the GitHub sync engine share this reader.
+func (h *BuilderHandler) readTreeAt(ctx context.Context, sessionID, sha string) ([]github.TreeFile, error) {
+	rc, err := h.sandbox.Archive(ctx, sessionID, sha)
 	if err != nil {
 		return nil, err
 	}

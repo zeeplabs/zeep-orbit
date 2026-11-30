@@ -1017,6 +1017,40 @@ func provisionZeepSystemOnce(ctx context.Context, pool *db.Pool) error {
 		// model, so existing installations change nothing.
 		`ALTER TABLE zeep_system.builder_settings
 		   ADD COLUMN IF NOT EXISTS planning_model TEXT NOT NULL DEFAULT ''`,
+		// GitHub sync (ai-builder-github-sync): one repository per builder
+		// session, mirrored turn by turn. A session without a row has no
+		// repository (legacy projects, GHS-20). reason holds a fixed code, never
+		// a raw upstream error.
+		`CREATE TABLE IF NOT EXISTS zeep_system.builder_repos (
+			session_id      UUID        PRIMARY KEY REFERENCES zeep_system.builder_sessions(id) ON DELETE CASCADE,
+			owner           TEXT        NOT NULL,
+			name            TEXT        NOT NULL,
+			html_url        TEXT        NOT NULL,
+			state           TEXT        NOT NULL DEFAULT 'pending'
+			                CHECK (state IN ('pending', 'synced', 'failed', 'diverged', 'off')),
+			reason          TEXT        NOT NULL DEFAULT '',
+			synced_sha      TEXT        NOT NULL DEFAULT '',
+			remote_sha      TEXT        NOT NULL DEFAULT '',
+			synced_at       TIMESTAMPTZ,
+			attempts        INT         NOT NULL DEFAULT 0,
+			next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+			created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
+		`CREATE INDEX IF NOT EXISTS builder_repos_due_idx
+		   ON zeep_system.builder_repos (next_attempt_at) WHERE state = 'pending'`,
+		`CREATE TABLE IF NOT EXISTS zeep_system.builder_repo_commits (
+			session_id UUID        NOT NULL REFERENCES zeep_system.builder_sessions(id) ON DELETE CASCADE,
+			turn_seq   INT         NOT NULL,
+			local_sha  TEXT        NOT NULL,
+			remote_sha TEXT        NOT NULL,
+			pushed_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+			PRIMARY KEY (session_id, local_sha)
+		)`,
+		`ALTER TABLE zeep_system.builder_settings
+		   ADD COLUMN IF NOT EXISTS github_sync TEXT NOT NULL DEFAULT 'off'
+		   CHECK (github_sync IN ('auto', 'off')),
+		   ADD COLUMN IF NOT EXISTS github_sync_backoff_until TIMESTAMPTZ`,
 		`ALTER TABLE zeep_system.builder_sessions
 		   ADD COLUMN IF NOT EXISTS phase TEXT NOT NULL DEFAULT 'building'
 		   CHECK (phase IN ('briefing', 'building'))`,

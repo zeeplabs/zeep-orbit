@@ -2,9 +2,11 @@ import {
   BUILDER_ASK_USER,
   BUILDER_PROPOSE_BUILD_PLAN,
   type BuilderEvent,
+  type BuilderGitHubStatus,
   type BuilderPlan,
   type BuilderProposal,
   type BuilderQuestion,
+  type BuilderSession,
   type BuilderTurn,
 } from '@/lib/api'
 
@@ -636,4 +638,40 @@ export function knownCode<T extends readonly string[]>(
   fallback: string,
 ): string {
   return code && (known as readonly string[]).includes(code) ? code : fallback
+}
+
+/** What stops Publish before any click (GHS-19), or null when the configuration allows it. */
+export type PublishConfigBlock = 'github_not_configured' | 'not_organization' | 'deploy_not_configured'
+
+/**
+ * GitHub is needed for every publish, a republish included; the deploy provider only for the
+ * first one (a republish of a linked frontend app does not read its configuration). `status`
+ * undefined (still loading, or the request failed) blocks nothing: the 409 of the publish route
+ * stays the server-side guard. `sync_off` is not a block: the administrator turned the mirror
+ * off, GitHub itself is configured.
+ */
+export function publishConfigBlock(
+  status: Pick<BuilderGitHubStatus, 'reason' | 'deploy_configured'> | undefined,
+  published: boolean,
+): PublishConfigBlock | null {
+  if (!status) return null
+  if (status.reason === 'github_not_configured') return 'github_not_configured'
+  if (status.reason === 'not_organization') return 'not_organization'
+  if (!published && !status.deploy_configured) return 'deploy_not_configured'
+  return null
+}
+
+/**
+ * Whether the published app already holds the session's head. `published_sha` is the GitHub
+ * commit of `main` after the last publish, so it can only be compared with the GitHub commit
+ * that mirrors the head (`repo.head_remote_sha`), never with the local `head_sha`: comparing
+ * those two was always false (a GitHub sha is never a local one). A project without a mirror
+ * (published by the previous flow) has no remote sha to compare, so it is never "up to date":
+ * Publish stays available and republishes.
+ */
+export function isPublishedUpToDate(
+  session: Pick<BuilderSession, 'frontend_app_id' | 'published_sha' | 'repo'>,
+): boolean {
+  const remote = session.repo?.head_remote_sha ?? ''
+  return session.frontend_app_id !== null && session.published_sha !== '' && remote !== '' && session.published_sha === remote
 }
