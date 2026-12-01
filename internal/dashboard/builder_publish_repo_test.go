@@ -463,7 +463,10 @@ func TestPublishRepo_ProjectLockIsTheSharedRepositoryLock(t *testing.T) {
 	defer lock.Release()
 
 	w := p.e.publish(t, p.e.owner, p.id, "")
-	if w.Code != http.StatusConflict || conflictReason(t, w) != PublishReasonInProgress {
-		t.Fatalf("publish while the runner holds the lock: %d %s, want 409 publish_in_progress", w.Code, w.Body.String())
+	// The runner and another publish hold the same lock and cannot be told apart:
+	// a project with a repository answers sync_pending, never "a publish is
+	// running" (publish_in_progress stays for projects without a repository).
+	if w.Code != http.StatusConflict || conflictReason(t, w) != PublishReasonSyncPending {
+		t.Fatalf("publish while the runner holds the lock: %d %s, want 409 sync_pending", w.Code, w.Body.String())
 	}
 }
