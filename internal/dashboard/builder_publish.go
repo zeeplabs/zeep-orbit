@@ -250,6 +250,14 @@ func (h *BuilderHandler) Publish(w http.ResponseWriter, r *http.Request) {
 	// the repository routes, so none of them writes to the repository meanwhile.
 	lock, err := syncStore.TryLock(ctx, sess.ID)
 	if errors.Is(err, githubsync.ErrLocked) {
+		if repoRow != nil {
+			// A project with a repository has two holders of this lock: the
+			// sync runner (mirroring a turn) and another publish. They cannot be
+			// told apart, and both clear in moments: report the mirror as busy
+			// rather than claim a publish is running.
+			h.writePublishConflict(w, PublishReasonSyncPending, "the project is being synced to GitHub or published, try again shortly")
+			return
+		}
 		h.writePublishConflict(w, PublishReasonInProgress, "a publish of this project is already running")
 		return
 	}

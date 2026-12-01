@@ -419,8 +419,11 @@ func TestServerBuilderRepoNameRoute_RateLimited(t *testing.T) {
 	rt := builderRoute{http.MethodGet, "/dashboard/api/builder/github/repo-name?title=Minha+Loja"}
 	for i := 1; i <= 30; i++ {
 		code, body := doReq(t, ts.URL, rt, cookie)
-		if code != http.StatusOK {
-			t.Fatalf("call %d: %d %s, want 200 (suggestion works without GitHub)", i, code, body)
+		// The handler is not wired here, and repo-name needs a configured
+		// builder like the other builder routes (it can ask GitHub about private
+		// repository names): 503 from the handler, and the limiter still counts.
+		if code != http.StatusServiceUnavailable {
+			t.Fatalf("call %d: %d %s, want 503 (builder not configured)", i, code, body)
 		}
 	}
 	if code, body := doReq(t, ts.URL, rt, cookie); code != http.StatusTooManyRequests {

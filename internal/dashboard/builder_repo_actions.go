@@ -183,10 +183,27 @@ func (h *BuilderHandler) CreateRepo(w http.ResponseWriter, r *http.Request) {
 		map[string]string{"repo": view.Owner + "/" + view.Name}, r.RemoteAddr)
 }
 
+// errGitHubClientUnavailable: the GitHub App is not usable right now.
+var errGitHubClientUnavailable = errors.New("builder repo: github client unavailable")
+
+// retryDiverged runs githubsync.RetryDiverged with the installation client.
+func (h *BuilderHandler) retryDiverged(ctx context.Context, st *githubsync.PGStore, sessionID string) error {
+	client, err := h.githubClient(ctx)
+	if err != nil {
+		return err
+	}
+	if client == nil {
+		return errGitHubClientUnavailable
+	}
+	return githubsync.RetryDiverged(ctx, st, githubsync.ClientWriter{Client: client}, sessionID)
+}
+
 // RetryRepoSync handles POST /api/builder/sessions/{id}/repo/sync. A failed
 // repository goes back to pending with its attempts reset; a pending or synced
-// one is only poked. 202 with the repository view. A diverged repository is a
-// 409 and nothing is written: the remote has to be reconciled on GitHub first.
+// one is only poked. 202 with the repository view. A diverged repository stays a
+// 409 and nothing is written unless the user put orbit/work back where Orbit
+// left it (the head matches the recorded remote sha): then it goes back to
+// pending. Never a force: the route only reads GitHub.
 func (h *BuilderHandler) RetryRepoSync(w http.ResponseWriter, r *http.Request) {
 	user, sess, ok := h.ownedSession(w, r, false)
 	if !ok {
@@ -217,8 +234,35 @@ func (h *BuilderHandler) RetryRepoSync(w http.ResponseWriter, r *http.Request) {
 
 	switch repo.State {
 	case githubsync.StateDiverged:
-		h.writeRepoConflict(w, RepoActionReasonDiverged, "the repository changed on GitHub; reconcile it there before syncing again")
-		return
+		// The way out: if the user put orbit/work back where Orbit left it, the
+		// mirror continues. Otherwise nothing is written. Reading GitHub needs
+		// the project's lock, like every other writer of this row.
+		lock, err := syncStore.TryLock(ctx, sess.ID)
+		if errors.Is(err, githubsync.ErrLocked) {
+			h.writeRepoConflict(w, RepoActionReasonBusy, "the project is being synced, try again shortly")
+			return
+		}
+		if err != nil {
+			h.serverError(w, r, err)
+			return
+		}
+		err = h.retryDiverged(ctx, syncStore, sess.ID)
+		lock.Release()
+		switch {
+		case err == nil, errors.Is(err, githubsync.ErrRetryNotDiverged):
+			// Back to pending, or not diverged any more: nothing else to do.
+		case errors.Is(err, githubsync.ErrRetryDiverged):
+			h.writeRepoConflict(w, RepoActionReasonDiverged, "the repository changed on GitHub; reconcile it there before syncing again")
+			return
+		case errors.Is(err, errGitHubClientUnavailable):
+			h.logger.Warn("builder repo: github client unavailable for the diverged retry", zap.String("session_id", sess.ID))
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not read the repository on GitHub", "reason": githubsync.ReasonGitHubUnavailable})
+			return
+		default:
+			h.logger.Warn("builder repo: diverged retry could not read GitHub", zap.String("session_id", sess.ID), zap.Error(err))
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not read the repository on GitHub", "reason": repoFailureReason(err)})
+			return
+		}
 	case githubsync.StateOff:
 		// A row parked by the setting: the check above passed, so the runner
 		// resumes it by itself; poke it.
