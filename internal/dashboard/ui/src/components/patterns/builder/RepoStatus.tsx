@@ -13,6 +13,7 @@ import {
   type BuilderRepoState,
 } from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
+import { CreateRepoDialog } from './CreateRepoDialog'
 import { knownCode, safeHttpsUrl } from './builderModel'
 
 // ai-builder-github-sync T24 (GHS-07, GHS-10, GHS-11, GHS-13): where the project's GitHub copy is
@@ -86,6 +87,8 @@ function actionErrorKey(error: unknown): string {
 
 interface RepoActionsProps {
   sessionId: string
+  /** The project title: the repository name suggestion comes from it. */
+  title: string
   repo: BuilderRepo | null
   archived: boolean
   /** The project was already published (by the previous flow): it keeps its own repository. */
@@ -93,40 +96,53 @@ interface RepoActionsProps {
 }
 
 /**
- * The two repository actions of the header (GHS-11, GHS-13). Create repository: a project with no
- * repository, or one whose creation failed, while GitHub is ready. Retry sync: a repository that
- * exists on GitHub and whose sync failed, or that is diverged: there the server only reads GitHub and
- * resumes the sync if the user put `orbit/work` back where Orbit left it, otherwise it answers
- * `diverged` and nothing is written. Never offered for an archived project or while the status is unknown.
+ * The repository actions of the header (GHS-11, GHS-13).
+ * - Create repository: a project with no repository, or one whose creation failed, while GitHub is
+ *   ready. It asks for the name (suggested from the title, checked against GitHub) because a bare
+ *   click used the same slug every time and failed for good when that slug was taken.
+ * - Create a new repository: a diverged repository whose divergence was found on the very first
+ *   push (no recorded head). Nothing can be compared there, so the sync can never resume; the old
+ *   repository stays on GitHub untouched and the project gets a new one.
+ * - Retry sync: a repository that exists on GitHub and whose sync failed.
+ * - Check and resume sync: a diverged repository with a recorded head. The server only reads
+ *   GitHub: it resumes the sync if `orbit/work` is back where Orbit left it, otherwise it answers
+ *   `diverged` and nothing is written.
+ * Never offered for an archived project or while the status is unknown.
  */
-export function RepoActions({ sessionId, repo, archived, published }: RepoActionsProps) {
+export function RepoActions({ sessionId, title, repo, archived, published }: RepoActionsProps) {
   const { t } = useTranslation()
   const status = useBuilderGitHubStatus()
   const create = useCreateBuilderRepo(sessionId)
   const retry = useRetryBuilderRepoSync(sessionId)
+  const [dialogOpen, setDialogOpen] = useState(false)
 
   if (archived) return null
 
   const noRepository = !repo || (repo.state === 'failed' && repo.html_url === '')
-  const canCreate = noRepository && !published && status.data?.eligible === true
-  const diverged = repo?.state === 'diverged'
-  const canRetry = (repo?.state === 'failed' || diverged) && repo.html_url !== ''
+  const divergedFirstPush = repo?.state === 'diverged' && repo.remote_sha === ''
+  const canCreate = (noRepository || divergedFirstPush) && !published && status.data?.eligible === true
+  const canResume = repo?.state === 'diverged' && repo.remote_sha !== '' && repo.html_url !== ''
+  const canRetry = (repo?.state === 'failed' && repo.html_url !== '') || canResume
   if (!canCreate && !canRetry) return null
 
-  const busy = create.isPending || retry.isPending
-  const failure = canCreate ? create.error : retry.error
+  const busy = retry.isPending
+  const failure = canCreate ? null : retry.error
+  // The name a failed creation recorded is retried as it is, except the one that was taken.
+  const recordedName = repo?.state === 'failed' && repo.html_url === '' && repo.reason !== 'repo_name_taken' ? repo.name : ''
 
   const onClick = () => {
     if (canCreate) {
-      create.mutate(undefined, { onSuccess: () => toast.success(t('builder.page.repo.action.created')) })
+      create.reset()
+      setDialogOpen(true)
     } else {
       retry.mutate(undefined, { onSuccess: () => toast.success(t('builder.page.repo.action.retryQueued')) })
     }
   }
 
-  let label = canCreate ? 'builder.page.repo.action.create' : 'builder.page.repo.action.retry'
-  if (!canCreate && diverged) label = 'builder.page.repo.action.resume'
-  if (busy) label = canCreate ? 'builder.page.repo.action.creating' : 'builder.page.repo.action.retrying'
+  let label = 'builder.page.repo.action.retry'
+  if (canCreate) label = divergedFirstPush ? 'builder.page.repo.action.createNew' : 'builder.page.repo.action.create'
+  else if (canResume) label = 'builder.page.repo.action.resume'
+  if (retry.isPending) label = 'builder.page.repo.action.retrying'
 
   return (
     <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="repo-actions">
@@ -145,6 +161,29 @@ export function RepoActions({ sessionId, repo, archived, published }: RepoAction
         <span role="alert" className="text-[12px]" style={{ color: 'var(--danger-text)' }}>
           {t(actionErrorKey(failure))}
         </span>
+      )}
+      {canCreate && (
+        <CreateRepoDialog
+          open={dialogOpen}
+          onOpenChange={setDialogOpen}
+          org={status.data?.org ?? ''}
+          title={title}
+          recordedName={recordedName}
+          replacing={divergedFirstPush}
+          pending={create.isPending}
+          errorText={create.error ? t(actionErrorKey(create.error)) : ''}
+          onSubmit={(name) =>
+            create.mutate(
+              { name },
+              {
+                onSuccess: () => {
+                  setDialogOpen(false)
+                  toast.success(t('builder.page.repo.action.created'))
+                },
+              },
+            )
+          }
+        />
       )}
     </span>
   )
@@ -215,7 +254,10 @@ export function RepoNotices({ repo, archived }: RepoNoticesProps) {
   if (repo?.state === 'diverged') {
     notices.push(
       <Notice key="diverged" tone="warning" icon="warning" role="alert">
-        {t('builder.page.repo.diverged')}
+        {t('builder.page.repo.diverged')}{' '}
+        {repo.remote_sha
+          ? t('builder.page.repo.divergedAt', { sha: repo.remote_sha })
+          : t('builder.page.repo.divergedFirst')}
       </Notice>,
     )
   }

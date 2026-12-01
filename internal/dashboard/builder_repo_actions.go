@@ -92,7 +92,11 @@ func (h *BuilderHandler) repoSyncRefusal(ctx context.Context) (reason, msg strin
 // of the project in order). 400 for an invalid name, 409 with a reason when the
 // project cannot get a repository, 409 repo_name_taken or 502 with a reason when
 // GitHub refused. A failed creation is recorded as a failed row, so a later
-// call replaces it.
+// call replaces it; so does a repository whose first push was found diverged (no
+// recorded head), which gets a new repository while the old one is left untouched
+// on GitHub. Without a name, a failed creation retries the name it recorded and
+// anything else takes the suggestion from the title, numbered if it is taken. 500
+// when the repository was created on GitHub but no row could record it.
 func (h *BuilderHandler) CreateRepo(w http.ResponseWriter, r *http.Request) {
 	user, sess, ok := h.ownedSession(w, r, false)
 	if !ok {
@@ -136,8 +140,13 @@ func (h *BuilderHandler) CreateRepo(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, r, err)
 		return
 	}
+	// A row can be replaced in two cases, both with no mirror to lose: a creation that
+	// failed before any repository existed, and a repository whose very first push was
+	// found diverged (no recorded head, so RetryDiverged can never accept it).
+	failedCreation := existing != nil && existing.State == githubsync.StateFailed && existing.HTMLURL == ""
+	divergedFirstPush := existing != nil && existing.State == githubsync.StateDiverged && existing.RemoteSHA == ""
 	switch {
-	case existing != nil && !(existing.State == githubsync.StateFailed && existing.HTMLURL == ""):
+	case existing != nil && !failedCreation && !divergedFirstPush:
 		h.writeRepoConflict(w, RepoActionReasonRepoExists, "the project already has a repository")
 		return
 	case sess.FrontendAppID != nil || sess.PublishedSHA != "":
@@ -154,16 +163,42 @@ func (h *BuilderHandler) CreateRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if existing != nil {
-		// A failed creation: no repository exists on GitHub, drop the row so the
-		// new attempt is recorded.
+	// No name typed: a failed creation retries the name it recorded (the user chose it,
+	// or it came from the title and GitHub was unreachable), except when that name was
+	// the one taken. Otherwise the suggestion from the title, with a numbered variant if
+	// it is taken.
+	name := req.Name
+	if name == "" && failedCreation && existing.Reason != ReasonRepoNameTaken && validateRepoName(existing.Name) == "" {
+		name = existing.Name
+	}
+
+	switch {
+	case failedCreation:
+		// No repository exists on GitHub: drop the row so the new attempt is recorded.
 		if _, err := syncStore.DeleteUncreated(ctx, sess.ID); err != nil {
 			h.serverError(w, r, err)
 			return
 		}
+	case divergedFirstPush:
+		// Only the row goes. The repository on GitHub, and whatever was pushed to it
+		// outside Orbit, stays exactly as it is; its name stays taken.
+		removed, err := syncStore.DeleteDivergedFirstPush(ctx, sess.ID)
+		if err != nil {
+			h.serverError(w, r, err)
+			return
+		}
+		if !removed {
+			h.writeRepoConflict(w, RepoActionReasonRepoExists, "the project already has a repository")
+			return
+		}
+		h.logger.Info("builder repo: diverged first push replaced by a new repository, the old one is left untouched on GitHub",
+			zap.String("session_id", sess.ID), zap.String("old_repo", existing.Owner+"/"+existing.Name))
 	}
-	view := h.createSessionRepo(ctx, sess.ID, sess.Title, req.Name)
+	view, err := h.createSessionRepo(ctx, sess.ID, sess.Title, name)
 	switch {
+	case errors.Is(err, errRepoNotRecorded):
+		h.writeError(w, http.StatusInternalServerError, "the repository was created on GitHub but could not be recorded, contact an administrator")
+		return
 	case view == nil:
 		h.logger.Warn("builder repo: create route recorded nothing", zap.String("session_id", sess.ID))
 		h.writeError(w, http.StatusInternalServerError, "could not create the repository")

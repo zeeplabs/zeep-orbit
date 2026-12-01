@@ -10,6 +10,7 @@ package dashboard
 import (
 	"context"
 	"errors"
+	"fmt"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -56,6 +57,12 @@ type BuilderRepoView struct {
 	// the mirror is behind. The UI compares it with published_sha, which is a
 	// GitHub sha, never with head_sha, which is local.
 	HeadRemoteSHA string `json:"head_remote_sha"`
+	// RemoteSHA is the GitHub commit Orbit last left orbit/work at, only while the
+	// repository is diverged (empty otherwise, and empty when the divergence was
+	// found on the very first push, before any head was recorded). It tells the user
+	// which commit to put the branch back on, and the UI offers the resume only
+	// when it is set.
+	RemoteSHA string `json:"remote_sha"`
 }
 
 // githubSyncMode reads builder_settings.github_sync; no settings row means the
@@ -78,6 +85,8 @@ func repoFailureReason(err error) string {
 	switch {
 	case errors.Is(err, github.ErrRepoExists):
 		return ReasonRepoNameTaken
+	case errors.Is(err, github.ErrRepoNotFound):
+		return githubsync.ReasonRepoNotFound
 	case errors.Is(err, github.ErrRateLimited):
 		return githubsync.ReasonRateLimited
 	case errors.Is(err, github.ErrPermission):
@@ -87,12 +96,28 @@ func repoFailureReason(err error) string {
 	}
 }
 
+// errRepoNotRecorded: the repository exists on GitHub but no row records it for the
+// session. It is logged at error level with the repository name (so an operator can
+// find it); nothing is deleted on GitHub.
+var errRepoNotRecorded = errors.New("builder repo: repository created on GitHub but not recorded")
+
+const (
+	// repoNameSuffixTries is how many "-2", "-3"... names an automatic (not typed by the
+	// user) name tries when the suggestion is taken. Each try is one GitHub read.
+	repoNameSuffixTries = 5
+	// repoRecordRetryDelay is the wait before the one retry of recording a created repository.
+	repoRecordRetryDelay = 500 * time.Millisecond
+)
+
 // createSessionRepo creates the private empty repository of a just-created
 // session and records it. It returns nil when the session is not eligible
 // (GitHub not connected, the installation has no organization, github_sync is
 // not "auto") or when nothing could be recorded; otherwise the row as stored.
-// It never fails the caller.
-func (h *BuilderHandler) createSessionRepo(ctx context.Context, sessionID, title, requestedName string) *BuilderRepoView {
+// requestedName is a name the user chose (kept as is: taken means repo_name_taken);
+// empty means the suggestion from the title, which tries numbered variants when it
+// is taken. The error is only errRepoNotRecorded (the repository exists on GitHub
+// but no row was stored). It never fails the caller.
+func (h *BuilderHandler) createSessionRepo(ctx context.Context, sessionID, title, requestedName string) (*BuilderRepoView, error) {
 	ctx, cancel := context.WithTimeout(ctx, repoCreateTimeout)
 	defer cancel()
 	log := h.logger.With(zap.String("session_id", sessionID))
@@ -100,41 +125,42 @@ func (h *BuilderHandler) createSessionRepo(ctx context.Context, sessionID, title
 	cfg, err := GetGitHubConfig(ctx, h.pool)
 	if err != nil {
 		log.Warn("builder repo: read github config failed", zap.Error(err))
-		return nil
+		return nil, nil
 	}
 	if cfg == nil || cfg.InstallationID == nil || cfg.OrgLogin == "" {
-		return nil
+		return nil, nil
 	}
 	mode, err := h.githubSyncMode(ctx)
 	if err != nil {
 		log.Warn("builder repo: read github_sync setting failed", zap.Error(err))
-		return nil
+		return nil, nil
 	}
 	if mode != builderGitHubSyncAuto {
-		return nil
+		return nil, nil
 	}
 
 	owner := cfg.OrgLogin
+	explicit := requestedName != ""
 	name := requestedName
-	if name == "" {
+	if !explicit {
 		name = suggestRepoName(title)
 	}
 	syncStore := githubsync.NewPGStore(h.pool)
 
 	// fail records the row as failed with a fixed reason; the session stays
 	// usable either way.
-	fail := func(reason string) *BuilderRepoView {
+	fail := func(reason string) (*BuilderRepoView, error) {
 		created, err := syncStore.CreateRepoWithState(ctx, sessionID, owner, name, "", githubsync.StateFailed, reason)
 		if err != nil {
 			log.Warn("builder repo: record failed row failed", zap.Error(err))
-			return nil
+			return nil, nil
 		}
 		if !created {
 			// A row already exists and was left untouched; do not report it as ours.
 			log.Warn("builder repo: row already exists, failed row not recorded")
-			return nil
+			return nil, nil
 		}
-		return &BuilderRepoView{Owner: owner, Name: name, State: githubsync.StateFailed, Reason: reason}
+		return &BuilderRepoView{Owner: owner, Name: name, State: githubsync.StateFailed, Reason: reason}, nil
 	}
 
 	client, err := h.githubClient(ctx)
@@ -145,14 +171,23 @@ func (h *BuilderHandler) createSessionRepo(ctx context.Context, sessionID, title
 
 	// The name may have been taken since the dialog checked it. Look first so a
 	// taken name creates nothing; the create call still answers 422 if it is
-	// taken between the two calls.
-	exists, err := client.RepoExists(ctx, owner, name)
-	if err != nil {
-		log.Warn("builder repo: availability check failed", zap.String("repo", name), zap.Error(err))
-		return fail(repoFailureReason(err))
-	}
-	if exists {
-		return fail(ReasonRepoNameTaken)
+	// taken between the two calls. A name nobody typed (the suggestion from the
+	// title) moves on to "-2", "-3"... instead of failing: two projects with the
+	// same title are normal.
+	base := name
+	for try := 0; ; try++ {
+		exists, err := client.RepoExists(ctx, owner, name)
+		if err != nil {
+			log.Warn("builder repo: availability check failed", zap.String("repo", name), zap.Error(err))
+			return fail(repoFailureReason(err))
+		}
+		if !exists {
+			break
+		}
+		if explicit || try >= repoNameSuffixTries {
+			return fail(ReasonRepoNameTaken)
+		}
+		name = fmt.Sprintf("%s-%d", base, try+2)
 	}
 
 	info, err := client.CreateEmptyRepo(ctx, owner, name, true)
@@ -171,12 +206,31 @@ func (h *BuilderHandler) createSessionRepo(ctx context.Context, sessionID, title
 		}
 	}
 
-	if _, err := syncStore.CreateRepo(ctx, sessionID, owner, info.Name, info.HTMLURL); err != nil {
-		// The repository exists on GitHub but is not recorded; the project
-		// can get one later through the create/retry route.
-		log.Error("builder repo: repository created but row not stored",
-			zap.String("repo", info.Name), zap.Error(err))
-		return nil
+	// The repository exists now: recording it is the one step that must not be lost.
+	// One retry for a transient database error; after that it is logged for an operator.
+	var created bool
+	for attempt := 0; attempt < 2; attempt++ {
+		if attempt > 0 {
+			time.Sleep(repoRecordRetryDelay)
+		}
+		if created, err = syncStore.CreateRepo(ctx, sessionID, owner, info.Name, info.HTMLURL); err == nil {
+			break
+		}
 	}
-	return &BuilderRepoView{Owner: owner, Name: info.Name, HTMLURL: info.HTMLURL, State: githubsync.StatePending}
+	switch {
+	case err != nil:
+		// The repository exists on GitHub but is not recorded; nothing is deleted
+		// there. The project can get a repository through the create route, which
+		// will find this name taken and use the next free one.
+		log.Error("builder repo: repository created but row not stored, it exists on GitHub without a project",
+			zap.String("repo", owner+"/"+info.Name), zap.Error(err))
+		return nil, errRepoNotRecorded
+	case !created:
+		// A row appeared between the check and the insert (a second writer): the
+		// repository just created belongs to nobody.
+		log.Error("builder repo: a row already exists, the repository created now is not recorded",
+			zap.String("repo", owner+"/"+info.Name))
+		return nil, errRepoNotRecorded
+	}
+	return &BuilderRepoView{Owner: owner, Name: info.Name, HTMLURL: info.HTMLURL, State: githubsync.StatePending}, nil
 }

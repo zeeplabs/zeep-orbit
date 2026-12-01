@@ -143,6 +143,15 @@ func (h *BuilderHandler) moveMain(ctx context.Context, client *github.Client, sy
 		return err
 	}
 	if !exists {
+		// A missing ref answers the same for a deleted branch and a deleted
+		// repository: a deleted repository is not "changed outside the builder".
+		found, err := client.RepoExists(ctx, row.Owner, row.Name)
+		if err != nil {
+			return err
+		}
+		if !found {
+			return fmt.Errorf("%s/%s: %w", row.Owner, row.Name, github.ErrRepoNotFound)
+		}
 		return github.ErrRemoteMoved
 	}
 	if strings.EqualFold(head, target) {

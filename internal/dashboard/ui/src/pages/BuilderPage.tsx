@@ -204,6 +204,7 @@ export default function BuilderPage() {
             {session.repo && <RepoChip repo={session.repo} />}
             <RepoActions
               sessionId={sessionId}
+              title={session.title}
               repo={session.repo}
               archived={archived}
               published={session.frontend_app_id !== null || session.published_sha !== ''}

@@ -41,6 +41,7 @@ const repo = (over: Partial<BuilderRepo> = {}): BuilderRepo => ({
   synced_at: '2026-11-20T10:00:00Z',
   synced_turn_seq: 2,
   head_remote_sha: 'remote-head',
+  remote_sha: '',
   ...over,
 })
 
