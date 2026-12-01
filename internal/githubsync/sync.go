@@ -10,7 +10,9 @@ package githubsync
 //	github.ErrPermission                         -> failed + permission
 //	github.ErrRepoNotFound                       -> failed + repo_not_found
 //	*TreeLimitError                              -> failed + tree_too_large
-//	ErrUnknownTip, ErrNotFound                   -> failed + internal_error
+//	ErrUnknownTip, ErrNotFound, ErrUnsafeArchivePath -> failed + internal_error
+//	ErrLocalRead (the builder's tree could not be read) -> like a network failure
+//	                                               but with the reason internal_error
 //	github.ErrRemoteMoved                        -> diverged + remote_moved (never retried)
 //	8th consecutive transient failure            -> failed + github_unavailable
 //
@@ -173,8 +175,10 @@ func (e *Engine) Sync(ctx context.Context, sessionID string) (SyncResult, error)
 	if ctx.Err() != nil {
 		return SyncResult{Mirror: res}, ctx.Err()
 	}
-	// The cause goes to the log (T9): internal/github builds its errors without
-	// the response body or the token, and metrics_test.go proves it end to end.
+	// The cause goes to the log (T9). Most errors of internal/github carry no
+	// response body; the unexpected-status ones carry at most 200 bytes of it,
+	// redacted for tokens, keys and long opaque strings (redact.go), and
+	// metrics_test.go checks a token in a 500 body does not reach the log.
 	e.logf("githubsync: session %s: mirror failed: %v", sessionID, err)
 	return e.onFailure(ctx, sessionID, repo, res, err)
 }
@@ -236,7 +240,7 @@ func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, r
 		return fail(StateFailed, ReasonPermission)
 	case errors.As(cause, &tl):
 		return fail(StateFailed, ReasonTreeTooLarge)
-	case errors.Is(cause, ErrUnknownTip), errors.Is(cause, ErrNotFound):
+	case errors.Is(cause, ErrUnknownTip), errors.Is(cause, ErrNotFound), errors.Is(cause, ErrUnsafeArchivePath):
 		return fail(StateFailed, ReasonInternal)
 	case errors.Is(cause, github.ErrRateLimited):
 		var resetAt time.Time
@@ -256,7 +260,13 @@ func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, r
 	}
 	n := before.Attempts + 1
 	next := e.now().Add(e.backoff(n))
-	attempts, err := e.store.BumpAttempt(ctx, sessionID, ReasonGitHubUnavailable, next)
+	// Not every transient failure is GitHub's: a turn tree the builder could
+	// not read is ours, and must not read as "GitHub unavailable" in the UI.
+	reason := ReasonGitHubUnavailable
+	if errors.Is(cause, ErrLocalRead) {
+		reason = ReasonInternal
+	}
+	attempts, err := e.store.BumpAttempt(ctx, sessionID, reason, next)
 	if errors.Is(err, ErrStateChanged) {
 		return SyncResult{Outcome: OutcomeSkipped, Mirror: res}, nil
 	}
@@ -265,9 +275,9 @@ func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, r
 	}
 	out.Attempt = attempts
 	if attempts >= MaxTransientAttempts {
-		return fail(StateFailed, ReasonGitHubUnavailable)
+		return fail(StateFailed, reason)
 	}
-	out.Outcome, out.Reason, out.NextAttemptAt = OutcomeRetry, ReasonGitHubUnavailable, next
+	out.Outcome, out.Reason, out.NextAttemptAt = OutcomeRetry, reason, next
 	return out, nil
 }
 

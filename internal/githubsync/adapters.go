@@ -81,7 +81,7 @@ func (r ArchiveTreeReader) ReadTree(ctx context.Context, sessionID, sha string) 
 		}
 		name, ok := cleanArchivePath(hdr.Name)
 		if !ok {
-			return nil, errors.New("githubsync: unsafe path in the archive")
+			return nil, ErrUnsafeArchivePath
 		}
 		if TreeExcluded(name) {
 			continue

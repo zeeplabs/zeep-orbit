@@ -473,10 +473,5 @@ func retryAfterTime(v string, now time.Time) (time.Time, bool) {
 // explicitly handled by a caller, without leaking the raw response body
 // beyond a bounded prefix useful for debugging.
 func unexpectedStatusError(resp *http.Response, body []byte) error {
-	snippet := string(body)
-	const maxSnippet = 200
-	if len(snippet) > maxSnippet {
-		snippet = snippet[:maxSnippet] + "..."
-	}
-	return fmt.Errorf("github: unexpected response status %d: %s", resp.StatusCode, snippet)
+	return fmt.Errorf("github: unexpected response status %d: %s", resp.StatusCode, redactBody(body, 200))
 }

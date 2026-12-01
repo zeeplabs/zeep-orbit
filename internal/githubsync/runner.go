@@ -17,8 +17,11 @@ package githubsync
 //     session's advisory lock (PGStore.TryLock), so two replicas, or publish,
 //     never mirror one session at the same time.
 //
-// Logging carries the session id, the outcome and the fixed reason only: never
-// a GitHub response body, a token or a repository path beyond the session id.
+// The runner's own logging carries the session id, the outcome and the fixed
+// reason only. The one place that logs the raw cause of a failure is
+// Engine.Sync (sync.go): that error can hold a short piece of an unexpected
+// GitHub response body, which internal/github redacts (tokens, keys, long
+// opaque strings) and cuts before it gets there.
 
 import (
 	"context"

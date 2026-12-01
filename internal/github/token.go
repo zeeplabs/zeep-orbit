@@ -195,7 +195,7 @@ func (c *InstallationTokenCache) fetchInstallationToken(installationID string) (
 	}
 
 	if resp.StatusCode != http.StatusCreated {
-		return installationTokenEntry{}, fmt.Errorf("github: installation token exchange failed: status %d: %s", resp.StatusCode, string(body))
+		return installationTokenEntry{}, fmt.Errorf("github: installation token exchange failed: status %d: %s", resp.StatusCode, redactBody(body, 200))
 	}
 
 	var parsed installationTokenResponse

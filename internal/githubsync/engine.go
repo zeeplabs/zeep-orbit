@@ -37,6 +37,15 @@ const (
 // which adds nothing), so a crash between GitHub and Postgres is recoverable.
 const commitTrailer = "Orbit-Commit"
 
+// ErrLocalRead: the engine could not read a turn's tree from the builder (the
+// sandbox archive failed or could not be read). Not GitHub's fault: Sync keeps
+// the transient backoff but stores internal_error as the reason.
+var ErrLocalRead = errors.New("githubsync: could not read the turn tree from the builder")
+
+// ErrUnsafeArchivePath: a turn's archive holds a path that could leave the
+// tree. Retrying cannot fix it: Sync fails the repository with internal_error.
+var ErrUnsafeArchivePath = errors.New("githubsync: unsafe path in the archive")
+
 // ErrUnknownTip: builder_repos.synced_sha is not one of the session's turn tips,
 // so the engine cannot tell which turns are left to mirror. It never guesses.
 var ErrUnknownTip = errors.New("githubsync: synced sha is not a turn tip of the session")
@@ -174,7 +183,7 @@ func (e *Engine) MirrorSession(ctx context.Context, sessionID string) (MirrorRes
 		if start < len(tips) {
 			prev, err = e.trees.ReadTree(ctx, sessionID, repo.SyncedSHA)
 			if err != nil {
-				return res, fmt.Errorf("githubsync: read tree %s: %w", repo.SyncedSHA, err)
+				return res, readTreeError(repo.SyncedSHA, err)
 			}
 		}
 	}
@@ -188,7 +197,7 @@ func (e *Engine) MirrorSession(ctx context.Context, sessionID string) (MirrorRes
 		res.TurnSeq, res.HasTurn = t.Seq, true
 		next, err := e.trees.ReadTree(ctx, sessionID, t.SHA)
 		if err != nil {
-			return res, fmt.Errorf("githubsync: read tree %s: %w", t.SHA, err)
+			return res, readTreeError(t.SHA, err)
 		}
 		if i == 0 {
 			remote, err = e.bootstrap(ctx, repo, t, next, &res)
@@ -201,6 +210,16 @@ func (e *Engine) MirrorSession(ctx context.Context, sessionID string) (MirrorRes
 		prev = next
 	}
 	return res, nil
+}
+
+// readTreeError wraps an error of the tree reader. A typed limit or unsafe path
+// error keeps its own meaning; anything else is a local read failure.
+func readTreeError(sha string, err error) error {
+	var tl *TreeLimitError
+	if errors.As(err, &tl) || errors.Is(err, ErrUnsafeArchivePath) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("githubsync: read tree %s: %w", sha, err)
+	}
+	return fmt.Errorf("githubsync: read tree %s: %w: %w", sha, ErrLocalRead, err)
 }
 
 // bootstrap mirrors turn 0: the template tree becomes the initial commit of

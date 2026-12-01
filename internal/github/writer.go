@@ -473,8 +473,15 @@ func (c *Client) updateRef(ctx context.Context, owner, repo, branch, sha string)
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return nil
-	case http.StatusUnprocessableEntity, http.StatusNotFound:
-		// 422 "Update is not a fast forward" / "Reference does not exist".
+	case http.StatusUnprocessableEntity:
+		// "Update is not a fast forward".
+		return ErrRemoteMoved
+	case http.StatusNotFound:
+		// "Reference does not exist" and a vanished repository answer alike:
+		// tell them apart before blaming an outside push.
+		if err := c.requireRepo(ctx, owner, repo); err != nil {
+			return err
+		}
 		return ErrRemoteMoved
 	default:
 		return fmt.Errorf("github: update ref: %w", apiStatusError(resp, body))
