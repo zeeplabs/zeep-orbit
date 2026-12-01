@@ -28,10 +28,10 @@ Commits only when the user asks (AGENTS.md section 2); one commit per task when 
 | T14 | Done (+ store hardening) | `3ad32ca`, `acc09a7` |
 | T16 | Done | `96eed88` |
 | T26 | Done | `92f3ace` |
-| T21 | Partial: types and the `status`, `repo-name` hooks; the create-repository and retry hooks wait for T15 | `9c22b6e` |
+| T21 | Done (2026-12-01): types, the `status` and `repo-name` hooks, `useCreateBuilderRepo` and `useRetryBuilderRepoSync` | `9c22b6e`, this branch |
 | T23 | Done (2026-12-01): the Publish button now maps the five 409 reasons from T17/T18 (`no_repository`, `sync_off`, `sync_failed`, `sync_diverged`, `sync_pending`) to localized messages (en, pt-BR); adds `head_remote_sha` to the repo block | `3a0d7f0`, `9c22b6e` |
 | T22 | Done for the new-project dialog; the home chat and the projects page still create without a name (the server then uses the suggestion) | `afc662f` |
-| T24 | Partial: chip and notices (failed, diverged, saved in Orbit only); Retry, Create repository and the per-turn commit link wait for T15 | `48b840c` |
+| T24 | Done except the per-turn commit link (2026-12-01): chip and notices (failed, diverged, saved in Orbit only), `Create GitHub repository` (no repository, or a creation that failed, GitHub ready, not published, not archived) and `Retry sync` (failed with a repository on GitHub); neither is offered for `diverged`. The link per turn is not built: the API returns `synced_turn_seq` but no commit sha per turn | `48b840c`, this branch |
 | T25 | Done | `9c22b6e` |
 | T10 | Done without T1 (decided with the maintainer 2026-11-30: validated on a real organization through the next beta, with `github_sync` off by default). Not measured: GitHub write throttling, whether a new organization repository defaults to `main`. `Client.SetDefaultBranch` is called best effort from `createSessionRepo`; GitHub may refuse it on an empty repository | this branch |
 | T15 | Done on the dev branch (2026-11-30). `POST /api/builder/sessions/{id}/repo` (201 view; 400 invalid name with a reason; 409 with a reason: `repo_exists`, `already_published`, `sync_off`, `github_not_configured`, `not_organization`, `sync_in_progress`, `repo_name_taken`; 502 with a reason for a GitHub failure) and `POST .../repo/sync` (202 view; 409 `diverged` writes nothing, `no_repository`, `repo_not_created`, `sync_off`, `sync_in_progress`). A failed creation (no repository on GitHub) is replaced by the next create call. The routes take the project lock, so they exclude the runner and publish. | |

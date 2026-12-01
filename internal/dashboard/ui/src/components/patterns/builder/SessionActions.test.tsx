@@ -218,7 +218,7 @@ describe('Publish button gating', () => {
 
   test.each([
     ['no_repository', /no GitHub repository yet/],
-    ['sync_off', /sync is off/],
+    ['sync_off', /administrator has to turn it back on/],
     ['sync_failed', /last GitHub sync failed/],
     ['sync_diverged', /changed on GitHub outside Orbit/],
     ['sync_pending', /still being saved to GitHub/],
