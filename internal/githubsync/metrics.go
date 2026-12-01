@@ -5,6 +5,8 @@ package githubsync
 // a repository name or a reason text would make the cardinality unbounded.
 
 import (
+	"context"
+	"errors"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
@@ -17,12 +19,12 @@ const ResultError = "error"
 var (
 	syncTotal = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Name: "builder_github_sync_total",
-		Help: "GitHub sync passes by result (synced, pending, retry, rate_limited, failed, diverged, skipped, error)",
+		Help: "GitHub sync passes by result (synced, pending, retry, rate_limited, failed, diverged, skipped, error), from the runner and from Publish",
 	}, []string{"result"})
 
 	syncPending = prometheus.NewGauge(prometheus.GaugeOpts{
 		Name: "builder_github_sync_pending",
-		Help: "Repositories that are behind their session (pending, with turns not yet mirrored)",
+		Help: "Repositories that are behind their session (pending, with turns not yet mirrored). Every replica publishes the same installation-wide value: aggregate with max, not sum",
 	})
 
 	syncDuration = prometheus.NewHistogram(prometheus.HistogramOpts{
@@ -45,6 +47,18 @@ func init() {
 // to register next to its own.
 func Collectors() []prometheus.Collector {
 	return []prometheus.Collector{syncTotal, syncPending, syncDuration}
+}
+
+// ObserveInline records a pass that ran outside the runner (Publish syncs the
+// mirror inline), the way the runner records its own: the outcome, or "error"
+// when the pass could not be accounted for. A cancelled pass is not a result.
+func ObserveInline(res SyncResult, err error, took time.Duration) {
+	switch {
+	case err == nil:
+		observePass(string(res.Outcome), took)
+	case !errors.Is(err, context.Canceled):
+		observePass(ResultError, took)
+	}
 }
 
 // observePass records one finished pass.

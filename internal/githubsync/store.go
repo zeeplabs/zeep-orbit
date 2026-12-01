@@ -53,6 +53,10 @@ var (
 	ErrLocked = errors.New("githubsync: session is locked")
 	// ErrInvalidArgument: a state or reason that is not allowed.
 	ErrInvalidArgument = errors.New("githubsync: invalid argument")
+	// ErrStateChanged: the row is no longer pending or synced (another replica
+	// parked it off, or the user acted on it) while a pass was running, so the
+	// pass's outcome is not written over it.
+	ErrStateChanged = errors.New("githubsync: repository state changed during the pass")
 )
 
 var reasonRe = regexp.MustCompile(`^[a-z][a-z0-9_]{0,63}$`)
@@ -335,9 +339,47 @@ func (s *PGStore) SetState(ctx context.Context, sessionID, state, reason string)
 	return nil
 }
 
+// SetStateIfActive is SetState for the outcome of a sync pass: it writes only
+// while the row is still pending or synced. A pass that started before another
+// replica parked the repository off (or before the user acted on it) must not
+// write its outcome over that: ErrStateChanged then, ErrNotFound when the row
+// is gone.
+func (s *PGStore) SetStateIfActive(ctx context.Context, sessionID, state, reason string) error {
+	if !validState(state) || !validReason(reason) {
+		return fmt.Errorf("%w: state or reason", ErrInvalidArgument)
+	}
+	tag, err := s.pool.Exec(ctx, `
+		UPDATE zeep_system.builder_repos
+		SET state = $2, reason = $3, updated_at = now()
+		WHERE session_id = $1 AND state IN ('pending', 'synced')`, sessionID, state, reason)
+	if err != nil {
+		return fmt.Errorf("githubsync: set state: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return s.missingOrChanged(ctx, sessionID)
+	}
+	return nil
+}
+
+// missingOrChanged tells apart a vanished row (ErrNotFound) from a row whose
+// state left pending/synced (ErrStateChanged) after a guarded update touched
+// nothing.
+func (s *PGStore) missingOrChanged(ctx context.Context, sessionID string) error {
+	var one int
+	err := s.pool.QueryRow(ctx, `SELECT 1 FROM zeep_system.builder_repos WHERE session_id = $1`, sessionID).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("githubsync: read repository: %w", err)
+	}
+	return ErrStateChanged
+}
+
 // BumpAttempt records a transient failure: state pending, the reason code,
 // attempts + 1 and the next attempt time. It returns the new attempts count so
-// the caller can give up after its bound.
+// the caller can give up after its bound. Like SetStateIfActive it leaves a row
+// that is no longer pending or synced alone (ErrStateChanged).
 func (s *PGStore) BumpAttempt(ctx context.Context, sessionID, reason string, nextAttemptAt time.Time) (int, error) {
 	if !validReason(reason) {
 		return 0, fmt.Errorf("%w: reason", ErrInvalidArgument)
@@ -347,10 +389,10 @@ func (s *PGStore) BumpAttempt(ctx context.Context, sessionID, reason string, nex
 		UPDATE zeep_system.builder_repos
 		SET state = 'pending', reason = $2, attempts = attempts + 1,
 		    next_attempt_at = $3, updated_at = now()
-		WHERE session_id = $1
+		WHERE session_id = $1 AND state IN ('pending', 'synced')
 		RETURNING attempts`, sessionID, reason, nextAttemptAt).Scan(&attempts)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return 0, ErrNotFound
+		return 0, s.missingOrChanged(ctx, sessionID)
 	}
 	if err != nil {
 		return 0, fmt.Errorf("githubsync: bump attempt: %w", err)
@@ -367,12 +409,12 @@ func (s *PGStore) Defer(ctx context.Context, sessionID, reason string, nextAttem
 	tag, err := s.pool.Exec(ctx, `
 		UPDATE zeep_system.builder_repos
 		SET state = 'pending', reason = $2, next_attempt_at = $3, updated_at = now()
-		WHERE session_id = $1`, sessionID, reason, nextAttemptAt)
+		WHERE session_id = $1 AND state IN ('pending', 'synced')`, sessionID, reason, nextAttemptAt)
 	if err != nil {
 		return fmt.Errorf("githubsync: defer: %w", err)
 	}
 	if tag.RowsAffected() == 0 {
-		return ErrNotFound
+		return s.missingOrChanged(ctx, sessionID)
 	}
 	return nil
 }

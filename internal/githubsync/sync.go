@@ -10,7 +10,9 @@ package githubsync
 //	github.ErrPermission                         -> failed + permission
 //	github.ErrRepoNotFound                       -> failed + repo_not_found
 //	*TreeLimitError                              -> failed + tree_too_large
-//	ErrUnknownTip, ErrNotFound                   -> failed + internal_error
+//	ErrUnknownTip, ErrNotFound, ErrUnsafeArchivePath -> failed + internal_error
+//	ErrLocalRead (the builder's tree could not be read) -> like a network failure
+//	                                               but with the reason internal_error
 //	github.ErrRemoteMoved                        -> diverged + remote_moved (never retried)
 //	8th consecutive transient failure            -> failed + github_unavailable
 //
@@ -25,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/zeeplabs/zeep-orbit/internal/github"
@@ -56,6 +59,8 @@ var (
 	ErrRetryDiverged = errors.New("githubsync: repository diverged, manual retry is not allowed")
 	// ErrRetryNotFailed: manual retry only applies to a failed repository.
 	ErrRetryNotFailed = errors.New("githubsync: repository is not in the failed state")
+	// ErrRetryNotDiverged: RetryDiverged only applies to a diverged repository.
+	ErrRetryNotDiverged = errors.New("githubsync: repository is not in the diverged state")
 )
 
 // Outcome is what one Sync pass ended in.
@@ -155,6 +160,9 @@ func (e *Engine) Sync(ctx context.Context, sessionID string) (SyncResult, error)
 	}
 	if until.After(now) {
 		if err := e.store.Defer(ctx, sessionID, ReasonRateLimited, until); err != nil {
+			if errors.Is(err, ErrStateChanged) {
+				return SyncResult{Outcome: OutcomeSkipped}, nil
+			}
 			return SyncResult{}, fmt.Errorf("githubsync: defer: %w", err)
 		}
 		return SyncResult{Outcome: OutcomeRateLimit, Reason: ReasonRateLimited, NextAttemptAt: until}, nil
@@ -167,8 +175,10 @@ func (e *Engine) Sync(ctx context.Context, sessionID string) (SyncResult, error)
 	if ctx.Err() != nil {
 		return SyncResult{Mirror: res}, ctx.Err()
 	}
-	// The cause goes to the log (T9): internal/github builds its errors without
-	// the response body or the token, and metrics_test.go proves it end to end.
+	// The cause goes to the log (T9). Most errors of internal/github carry no
+	// response body; the unexpected-status ones carry at most 200 bytes of it,
+	// redacted for tokens, keys and long opaque strings (redact.go), and
+	// metrics_test.go checks a token in a 500 body does not reach the log.
 	e.logf("githubsync: session %s: mirror failed: %v", sessionID, err)
 	return e.onFailure(ctx, sessionID, repo, res, err)
 }
@@ -192,7 +202,10 @@ func (e *Engine) onSuccess(ctx context.Context, sessionID string, before Repo, r
 	if n := len(tips); n > 0 && after.SyncedSHA == tips[n-1].SHA {
 		state, outcome = StateSynced, OutcomeSynced
 	}
-	if err := e.store.SetState(ctx, sessionID, state, ""); err != nil {
+	if err := e.store.SetStateIfActive(ctx, sessionID, state, ""); err != nil {
+		if errors.Is(err, ErrStateChanged) {
+			return SyncResult{Outcome: OutcomeSkipped, Mirror: res}, nil
+		}
 		return SyncResult{}, fmt.Errorf("githubsync: set state: %w", err)
 	}
 	return SyncResult{Outcome: outcome, Mirror: res}, nil
@@ -201,7 +214,10 @@ func (e *Engine) onSuccess(ctx context.Context, sessionID string, before Repo, r
 func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, res MirrorResult, cause error) (SyncResult, error) {
 	out := SyncResult{Mirror: res, Attempt: before.Attempts}
 	fail := func(state, reason string) (SyncResult, error) {
-		if err := e.store.SetState(ctx, sessionID, state, reason); err != nil {
+		if err := e.store.SetStateIfActive(ctx, sessionID, state, reason); err != nil {
+			if errors.Is(err, ErrStateChanged) {
+				return SyncResult{Outcome: OutcomeSkipped, Mirror: res}, nil
+			}
 			return SyncResult{}, fmt.Errorf("githubsync: set state: %w", err)
 		}
 		out.Reason = reason
@@ -224,7 +240,7 @@ func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, r
 		return fail(StateFailed, ReasonPermission)
 	case errors.As(cause, &tl):
 		return fail(StateFailed, ReasonTreeTooLarge)
-	case errors.Is(cause, ErrUnknownTip), errors.Is(cause, ErrNotFound):
+	case errors.Is(cause, ErrUnknownTip), errors.Is(cause, ErrNotFound), errors.Is(cause, ErrUnsafeArchivePath):
 		return fail(StateFailed, ReasonInternal)
 	case errors.Is(cause, github.ErrRateLimited):
 		var resetAt time.Time
@@ -244,15 +260,24 @@ func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, r
 	}
 	n := before.Attempts + 1
 	next := e.now().Add(e.backoff(n))
-	attempts, err := e.store.BumpAttempt(ctx, sessionID, ReasonGitHubUnavailable, next)
+	// Not every transient failure is GitHub's: a turn tree the builder could
+	// not read is ours, and must not read as "GitHub unavailable" in the UI.
+	reason := ReasonGitHubUnavailable
+	if errors.Is(cause, ErrLocalRead) {
+		reason = ReasonInternal
+	}
+	attempts, err := e.store.BumpAttempt(ctx, sessionID, reason, next)
+	if errors.Is(err, ErrStateChanged) {
+		return SyncResult{Outcome: OutcomeSkipped, Mirror: res}, nil
+	}
 	if err != nil {
 		return SyncResult{}, fmt.Errorf("githubsync: bump attempt: %w", err)
 	}
 	out.Attempt = attempts
 	if attempts >= MaxTransientAttempts {
-		return fail(StateFailed, ReasonGitHubUnavailable)
+		return fail(StateFailed, reason)
 	}
-	out.Outcome, out.Reason, out.NextAttemptAt = OutcomeRetry, ReasonGitHubUnavailable, next
+	out.Outcome, out.Reason, out.NextAttemptAt = OutcomeRetry, reason, next
 	return out, nil
 }
 
@@ -271,6 +296,9 @@ func (e *Engine) onRateLimit(ctx context.Context, sessionID string, resetAt time
 		return SyncResult{}, fmt.Errorf("githubsync: set global backoff: %w", err)
 	}
 	if err := e.store.Defer(ctx, sessionID, ReasonRateLimited, until); err != nil {
+		if errors.Is(err, ErrStateChanged) {
+			return SyncResult{Outcome: OutcomeSkipped, Mirror: out.Mirror}, nil
+		}
 		return SyncResult{}, fmt.Errorf("githubsync: defer: %w", err)
 	}
 	out.Outcome, out.Reason, out.NextAttemptAt = OutcomeRateLimit, ReasonRateLimited, until
@@ -301,6 +329,51 @@ func RetryManual(ctx context.Context, st Store, sessionID string) error {
 	}
 	// Attempts first: a crash in between leaves a failed row that can be
 	// retried again, never a pending one with its old counter.
+	if err := st.ResetAttempts(ctx, sessionID); err != nil {
+		return fmt.Errorf("githubsync: reset attempts: %w", err)
+	}
+	if err := st.SetState(ctx, sessionID, StatePending, ""); err != nil {
+		return fmt.Errorf("githubsync: set state: %w", err)
+	}
+	return nil
+}
+
+// HeadReader reads the head of a remote branch: the part of Writer that
+// RetryDiverged needs.
+type HeadReader interface {
+	BranchHead(ctx context.Context, owner, repo, branch string) (RemoteCommit, error)
+}
+
+// RetryDiverged is the way out of the diverged state. The engine marked the
+// repository diverged because orbit/work was not where Orbit left it
+// (builder_repos.remote_sha). If the user put it back there, the mirror can
+// continue: the state goes back to pending, due now, with the attempts reset.
+// If orbit/work is anywhere else (or gone), or Orbit never recorded a head for
+// it (the divergence happened on the very first push, so there is nothing to
+// compare with), ErrRetryDiverged and nothing is written. It only reads: it
+// never writes to GitHub, so it cannot overwrite what was pushed outside Orbit.
+// A GitHub read failure is returned wrapped, with the state untouched. The
+// caller holds the session lock.
+func RetryDiverged(ctx context.Context, st Store, gh HeadReader, sessionID string) error {
+	repo, err := st.GetRepo(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if repo.State != StateDiverged {
+		return ErrRetryNotDiverged
+	}
+	if repo.RemoteSHA == "" {
+		return ErrRetryDiverged
+	}
+	head, err := gh.BranchHead(ctx, repo.Owner, repo.Name, BranchWork)
+	if err != nil {
+		return fmt.Errorf("githubsync: read %s: %w", BranchWork, err)
+	}
+	if !head.Exists || !strings.EqualFold(head.SHA, repo.RemoteSHA) {
+		return ErrRetryDiverged
+	}
+	// Attempts first, as in RetryManual: a crash in between leaves a diverged
+	// row that can be retried again.
 	if err := st.ResetAttempts(ctx, sessionID); err != nil {
 		return fmt.Errorf("githubsync: reset attempts: %w", err)
 	}

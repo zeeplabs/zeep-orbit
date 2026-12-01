@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"time"
 
 	"go.uber.org/zap"
 
@@ -88,15 +89,17 @@ func (h *BuilderHandler) syncInline(ctx context.Context, client *github.Client, 
 	eng := githubsync.NewEngine(syncStore, githubsync.NewPGTurnSource(syncStore),
 		githubsync.ArchiveTreeReader{Source: h.sandbox}, githubsync.ClientWriter{Client: client}).
 		WithLogf(func(format string, args ...any) {
-			// The engine's lines carry the session id and fixed codes; the client
-			// never puts a response body in an error.
+			// The engine's lines carry the session id and fixed codes; an error
+			// text from the client holds at most a redacted piece of a response.
 			h.logger.Warn(strings.TrimSpace(fmt.Sprintf(format, args...)))
 		})
 	pending := &publishRepoRefusal{PublishReasonSyncPending, "the repository could not be brought up to date right now: try again shortly"}
 
 	synced := false
 	for i := 0; i < maxInlineSyncPasses && !synced; i++ {
+		started := time.Now()
 		res, err := eng.Sync(ctx, sess.ID)
+		githubsync.ObserveInline(res, err, time.Since(started))
 		if err != nil {
 			return githubsync.Repo{}, nil, err
 		}

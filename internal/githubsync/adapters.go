@@ -27,7 +27,15 @@ func (w ClientWriter) BranchHead(ctx context.Context, owner, repo, branch string
 	if err != nil {
 		return RemoteCommit{}, err
 	}
-	return RemoteCommit{Exists: exists, SHA: sha, Message: msg}, nil
+	rc := RemoteCommit{Exists: exists, SHA: sha, Message: msg}
+	if exists && strings.TrimSpace(msg) == github.InitPlaceholderMessage {
+		// Only a commit with the placeholder's message costs the extra reads.
+		rc.Placeholder, err = w.Client.IsInitPlaceholder(ctx, owner, repo, sha)
+		if err != nil {
+			return RemoteCommit{}, err
+		}
+	}
+	return rc, nil
 }
 
 // ArchiveSource is the part of the builder sandbox the tree reader uses.
@@ -73,7 +81,7 @@ func (r ArchiveTreeReader) ReadTree(ctx context.Context, sessionID, sha string) 
 		}
 		name, ok := cleanArchivePath(hdr.Name)
 		if !ok {
-			return nil, errors.New("githubsync: unsafe path in the archive")
+			return nil, ErrUnsafeArchivePath
 		}
 		if TreeExcluded(name) {
 			continue
