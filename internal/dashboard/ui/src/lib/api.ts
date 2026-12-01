@@ -3250,9 +3250,10 @@ export function useCreateBuilderRepo(sessionId: string): UseMutationResult<Build
 }
 
 /**
- * Asks for a sync of a project whose last sync failed. 202 with the repository view: the work is
- * done by the runner, so the state is refreshed rather than waited on. A diverged repository is
- * refused (409 'diverged') and nothing is written.
+ * Asks for a sync of a project whose last sync failed, or resumes a diverged one. 202 with the
+ * repository view: the work is done by the runner, so the state is refreshed rather than waited on.
+ * For a diverged repository the server only reads GitHub: 202 when `orbit/work` is back where Orbit
+ * left it, otherwise 409 'diverged' and nothing is written (502 with a reason if GitHub can't be read).
  */
 export function useRetryBuilderRepoSync(sessionId: string): UseMutationResult<BuilderRepo, Error, void> {
   const qc = useQueryClient()
