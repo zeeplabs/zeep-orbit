@@ -2,6 +2,15 @@
 
 > Status: **Draft, 2026-11-19. Not approved.** Child of `.specs/features/ai-frontend-builder/`. Requested by the maintainer on 2026-11-19: when the administrator has connected GitHub to Orbit, a project created in the builder gets its repository at creation, and every finished turn is committed and pushed there, so the code is always saved in the administrator's GitHub. Publish stops creating repositories and only publishes to the deploy provider. **The maintainer confirmed on 2026-11-19 that this reverses the parent spec's decision of 2026-10-26 (Assumption 2).** Open Questions 3 to 5 still block the design.
 
+> **Implementation status (2026-12-01).** Implemented on `develop` for the `v1.12.0-beta.4` candidate (PRs #93 to #104); the beta test script is `beta-test-script.md`, and per-task status is in `tasks.md`. The Draft status above is kept as history. **Nothing here was observed against a real GitHub organization yet.** What differs from this spec as written:
+> - **Default is `off`, not `auto`** (Assumption 8, GHS-17): `builder_settings.github_sync` is `off` until a superadmin sets it to `auto` in **Integrations → AI Builder → "Save AI Builder projects to GitHub"** (not on the GitHub integration page). No settings row also means `off`.
+> - **GHS-08.3** (deviation): Publish answers `no_repository` only when the sync is `auto` and GitHub is ready; a project with no repository row and the sync `off` keeps the previous flow (the repository is created at the first Publish); a project that already has a row while the sync is `off` is refused with `sync_off`.
+> - **`main`** is created with the project's first (template) commit on the first sync pass and afterwards moves only on Publish, by fast-forward with `force:false`. An empty repository gets a `.orbit-init` placeholder commit first ("Initialize repository").
+> - **`diverged` retry is read-only** (#103): the repository goes back to `pending` only when `orbit/work` is at the recorded `remote_sha`; otherwise 409 `diverged` and nothing is written. A divergence found on the first push has no recorded `remote_sha` and cannot be resumed.
+> - **Routes are owner-only** (`GetSession` filters by `owner_user_id`); there is no administrator access.
+> - **S1 spike (T1) was dropped** for the beta (decision 2026-11-30); what it would have measured (write limits, default branch of an empty repository) is measured with the beta test script.
+> - **Not built:** the per-turn commit link (GHS-18, T24).
+
 ## Problem Statement
 
 Today a builder project lives in two places, and neither is the company's GitHub. The working copy is a git repo on the builder volume (a cache). The durable copy is a set of git bundles in Postgres (`zeep_system.builder_snapshots`). A GitHub repository only appears when the user presses Publish for the first time, and then it receives one commit per publish, not the turn history.
@@ -46,7 +55,7 @@ The GitHub App is already configured by the administrator for frontend apps. The
 | 5 | Name suggestion | Deterministic, no model call: the slug of the project title (existing `freeSlug` / `maxPublishSlugLen`), checked against GitHub for a clash. The user edits it. A clash with the user's own name is an error asking for another name, never a silent suffix. | A model call for a name costs tokens and can be wrong. The suffix retry in `createPublishRepo` stays only for the publish path that creates a repository without the user choosing. | No |
 | 6 | Visibility | Always private. | The generated code may hold values the user typed in chat. | No |
 | 7 | Who pushes | Orbit, with the installation token it already holds. The builder sandbox never receives a GitHub credential. | The builder runs on an isolated network by design (`ai-frontend-builder` T10). A token inside it would widen that surface. | No |
-| 8 | Operator control | Setting `builder_github_sync`: `auto` (default when GitHub is configured) or `off`. Lives on the GitHub integration page. | Each project creates a repository in the company's organization. The administrator must be able to turn that off. | No |
+| 8 | Operator control | Setting `builder_github_sync`: `auto` or `off`. **Implemented with default `off`** (see the implementation status above); lives in Integrations → AI Builder, not on the GitHub integration page. *(Original text: `auto` as the default when GitHub is configured, on the GitHub integration page.)* | Each project creates a repository in the company's organization. The administrator must be able to turn that off. | No |
 | 9 | Projects that exist before this feature | Not touched automatically. A project without a repository shows a "Create repository" action that creates it and backfills the history (GHS-13). | Creating dozens of repositories on upgrade, unasked, is the kind of outward-facing surprise to avoid. | No |
 | 10 | Access to the repository | The repository link is shown to the project owner and administrators. Who can open the repository on GitHub is decided by GitHub, not by Orbit. | A project owner may not be a member of the GitHub organization. Orbit does not manage GitHub membership. | No |
 
@@ -192,7 +201,7 @@ The GitHub App is already configured by the administrator for frontend apps. The
 
 **User Story**: As an administrator, I want to turn automatic repository creation off, so that Orbit does not create repositories in our organization unless we want it.
 
-**Why P2**: Assumption 8. The default is on only because GitHub was connected on purpose.
+**Why P2**: Assumption 8. The original default was on because GitHub was connected on purpose; the implemented default is `off` (a superadmin turns it on).
 
 **Acceptance Criteria**:
 
