@@ -2,6 +2,15 @@
 
 > Status: **Draft, 2026-11-19. Not approved.** Implements `spec.md` of this folder. Facts below marked **[Certo]** were read in the code on 2026-11-19, **[Provável]** are inferences, **[Incerto]** must be proven by the spike (S1) before the dependent task starts.
 
+> **Implementation status (2026-12-01).** Implemented on `develop` for the `v1.12.0-beta.4` candidate (PRs #93 to #104); the beta test script is `beta-test-script.md`, and per-task status is in `tasks.md`. The Draft status above is kept as history. **Nothing here was observed against a real GitHub organization yet.** What differs from this spec as written:
+> - **Default is `off`, not `auto`** (Assumption 8, GHS-17): `builder_settings.github_sync` is `off` until a superadmin sets it to `auto` in **Integrations → AI Builder → "Save AI Builder projects to GitHub"** (not on the GitHub integration page). No settings row also means `off`.
+> - **GHS-08.3** (deviation): Publish answers `no_repository` only when the sync is `auto` and GitHub is ready; a project with no repository row and the sync `off` keeps the previous flow (the repository is created at the first Publish); a project that already has a row while the sync is `off` is refused with `sync_off`.
+> - **`main`** is created with the project's first (template) commit on the first sync pass and afterwards moves only on Publish, by fast-forward with `force:false`. An empty repository gets a `.orbit-init` placeholder commit first ("Initialize repository").
+> - **`diverged` retry is read-only** (#103): the repository goes back to `pending` only when `orbit/work` is at the recorded `remote_sha`; otherwise 409 `diverged` and nothing is written. A divergence found on the first push has no recorded `remote_sha` and cannot be resumed.
+> - **Routes are owner-only** (`GetSession` filters by `owner_user_id`); there is no administrator access.
+> - **S1 spike (T1) was dropped** for the beta (decision 2026-11-30); what it would have measured (write limits, default branch of an empty repository) is measured with the beta test script.
+> - **Not built:** the per-turn commit link (GHS-18, T24).
+
 ## 1. What already exists and is reused
 
 | Piece | Where | Used for |
@@ -136,7 +145,7 @@ CREATE TABLE IF NOT EXISTS zeep_system.builder_repo_commits (
 );
 
 ALTER TABLE zeep_system.builder_settings
-  ADD COLUMN IF NOT EXISTS github_sync TEXT NOT NULL DEFAULT 'auto' CHECK (github_sync IN ('auto','off')),
+  ADD COLUMN IF NOT EXISTS github_sync TEXT NOT NULL DEFAULT 'off' CHECK (github_sync IN ('auto','off')),
   ADD COLUMN IF NOT EXISTS github_sync_backoff_until TIMESTAMPTZ;
 ```
 A session without a row in `builder_repos` has no repository. The 1:1 table keeps `builder_sessions` lean and lets the engine scan only repositories. `builder_repo_commits` serves GHS-18 and the idempotency check.
