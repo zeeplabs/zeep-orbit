@@ -133,3 +133,33 @@ func (p *PGTurnSource) TurnTips(ctx context.Context, sessionID string) ([]Tip, e
 	}
 	return tips, nil
 }
+
+// BehindRepos returns the session ids of the repositories that are pending and
+// behind their session (the ones the gauge counts), up to limit, and the total
+// number of such repositories. An archived session is frozen and never counts.
+func (s *PGStore) BehindRepos(ctx context.Context, limit int) (ids []string, total int, err error) {
+	if limit <= 0 {
+		return nil, 0, fmt.Errorf("%w: limit must be positive", ErrInvalidArgument)
+	}
+	rows, err := s.pool.Query(ctx, `
+		SELECT r.session_id::text, count(*) OVER ()
+		FROM zeep_system.builder_repos r
+		JOIN zeep_system.builder_sessions s ON s.id = r.session_id
+		WHERE r.state = 'pending'
+		  AND s.status <> 'archived'
+		  AND s.head_sha <> '' AND s.head_sha <> r.synced_sha
+		ORDER BY r.session_id
+		LIMIT $1`, limit)
+	if err != nil {
+		return nil, 0, fmt.Errorf("githubsync: count behind repos: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id, &total); err != nil {
+			return nil, 0, fmt.Errorf("githubsync: scan behind repo: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	return ids, total, rows.Err()
+}

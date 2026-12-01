@@ -33,6 +33,16 @@ const (
 	DefaultRunnerPollInterval = 3 * time.Second
 	DefaultRunnerConcurrency  = 2
 	DefaultRunnerGrace        = 30 * time.Second
+
+	// DefaultObserveInterval is how often the runner refreshes the pending
+	// gauge and checks for stuck repositories (two light queries).
+	DefaultObserveInterval = 30 * time.Second
+	// DefaultPendingWarnAfter is how long a repository may stay behind before
+	// the runner logs a warning about it (design section 7).
+	DefaultPendingWarnAfter = 15 * time.Minute
+
+	// behindScanLimit bounds the ids read to find stuck repositories.
+	behindScanLimit = 1000
 )
 
 // RunnerConfig tunes a Runner; zero values use the defaults above.
@@ -51,6 +61,12 @@ type RunnerConfig struct {
 	// is cancelled before it cancels them (state is left untouched then).
 	ShutdownGrace time.Duration
 	Logger        *slog.Logger
+
+	// ObserveInterval and PendingWarnAfter default to the constants above.
+	ObserveInterval  time.Duration
+	PendingWarnAfter time.Duration
+	// Now is the clock of the stuck-repository check; time.Now when nil.
+	Now func() time.Time
 }
 
 // Runner mirrors due repositories until stopped.
@@ -64,6 +80,11 @@ type Runner struct {
 
 	mu       sync.Mutex
 	inflight map[string]struct{}
+
+	// Used by the Run goroutine only (pass), so no lock.
+	lastObserve  time.Time
+	behindSince  map[string]time.Time // session id -> first time seen behind
+	warnedBehind map[string]bool
 }
 
 // NewRunner returns a Runner. Store and Engine are required.
@@ -83,6 +104,15 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 	if cfg.ShutdownGrace <= 0 {
 		cfg.ShutdownGrace = DefaultRunnerGrace
 	}
+	if cfg.ObserveInterval <= 0 {
+		cfg.ObserveInterval = DefaultObserveInterval
+	}
+	if cfg.PendingWarnAfter <= 0 {
+		cfg.PendingWarnAfter = DefaultPendingWarnAfter
+	}
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
 	log := cfg.Logger
 	if log == nil {
 		log = slog.Default()
@@ -92,6 +122,9 @@ func NewRunner(cfg RunnerConfig) (*Runner, error) {
 		poke:     make(chan struct{}, 1),
 		slots:    make(chan struct{}, cfg.Concurrency),
 		inflight: make(map[string]struct{}),
+
+		behindSince:  make(map[string]time.Time),
+		warnedBehind: make(map[string]bool),
 	}, nil
 }
 
@@ -147,6 +180,9 @@ func (r *Runner) pass(ctx, runCtx context.Context) {
 		r.logStoreErr(ctx, "read setting", err)
 		return
 	}
+	// After the bookkeeping below, so a repository parked by "off" is not
+	// counted as behind.
+	defer r.observeBehind(ctx)
 	if mode != SettingAuto {
 		n, err := r.cfg.Store.ParkOff(ctx)
 		if err != nil {
@@ -239,6 +275,7 @@ func (r *Runner) syncOne(ctx context.Context, eng *Engine, sessionID string) {
 			r.log.Error("github sync: panic while mirroring a session", "session_id", sessionID)
 		}
 	}()
+	started := time.Now()
 	lock, err := r.cfg.Store.TryLock(ctx, sessionID)
 	if err != nil {
 		if !errors.Is(err, ErrLocked) {
@@ -249,15 +286,76 @@ func (r *Runner) syncOne(ctx context.Context, eng *Engine, sessionID string) {
 	defer lock.Release()
 
 	res, err := eng.Sync(ctx, sessionID)
+	took := time.Since(started)
 	if err != nil {
 		if ctx.Err() == nil {
+			observePass(ResultError, took)
 			r.log.Error("github sync: could not account for a pass", "session_id", sessionID, "err", err)
 		}
+		return // a shutdown is not a result: the state was left as it was
+	}
+	observePass(string(res.Outcome), took)
+	r.logPass(sessionID, res, took)
+}
+
+// logPass writes the one structured line of a pass: session id, turn seq,
+// outcome, reason code and attempt. Never a token, a response body or an error
+// text (the engine returns codes, not causes). Turn seq is -1 when the pass
+// reached no turn.
+func (r *Runner) logPass(sessionID string, res SyncResult, took time.Duration) {
+	seq := -1
+	if res.Mirror.HasTurn {
+		seq = res.Mirror.TurnSeq
+	}
+	level := slog.LevelInfo
+	if res.Outcome == OutcomeFailed || res.Outcome == OutcomeDiverged {
+		level = slog.LevelWarn
+	}
+	r.log.Log(context.Background(), level, "github sync: pass done",
+		"session_id", sessionID, "turn_seq", seq,
+		"outcome", string(res.Outcome), "reason", res.Reason, "attempt", res.Attempt,
+		"pushed", res.Mirror.Pushed, "recovered", res.Mirror.Recovered, "advanced", res.Mirror.Advanced,
+		"duration_ms", took.Milliseconds())
+}
+
+// observeBehind refreshes builder_github_sync_pending and warns, once per
+// episode, about a repository that has been behind for longer than
+// PendingWarnAfter. "Since" is when this replica first saw it behind, which is
+// at most one poll later than the truth and needs no schema change; a restart
+// restarts the clock. It runs at most every ObserveInterval.
+func (r *Runner) observeBehind(ctx context.Context) {
+	now := r.cfg.Now()
+	if !r.lastObserve.IsZero() && now.Sub(r.lastObserve) < r.cfg.ObserveInterval {
 		return
 	}
-	r.log.Info("github sync: pass done", "session_id", sessionID,
-		"outcome", string(res.Outcome), "reason", res.Reason,
-		"pushed", res.Mirror.Pushed, "recovered", res.Mirror.Recovered, "advanced", res.Mirror.Advanced)
+	ids, total, err := r.cfg.Store.BehindRepos(ctx, behindScanLimit)
+	if err != nil {
+		r.logStoreErr(ctx, "count behind repositories", err)
+		return
+	}
+	r.lastObserve = now
+	syncPending.Set(float64(total))
+
+	seen := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		seen[id] = struct{}{}
+		since, ok := r.behindSince[id]
+		if !ok {
+			r.behindSince[id] = now
+			continue
+		}
+		if now.Sub(since) >= r.cfg.PendingWarnAfter && !r.warnedBehind[id] {
+			r.warnedBehind[id] = true
+			r.log.Warn("github sync: repository has been behind for too long",
+				"session_id", id, "behind_for", now.Sub(since).Round(time.Second).String())
+		}
+	}
+	for id := range r.behindSince { // caught up, parked or archived: a new episode starts fresh
+		if _, still := seen[id]; !still {
+			delete(r.behindSince, id)
+			delete(r.warnedBehind, id)
+		}
+	}
 }
 
 // logStoreErr logs a failure of the runner's own queries, except the ones

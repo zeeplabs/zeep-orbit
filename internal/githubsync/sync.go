@@ -78,6 +78,9 @@ type SyncResult struct {
 	Reason        string
 	Mirror        MirrorResult
 	NextAttemptAt time.Time
+	// Attempt is the consecutive-failure counter after the pass (0 after a
+	// success), for the per-attempt log line.
+	Attempt int
 }
 
 // WithClock replaces the clock (tests). Call before the engine is shared.
@@ -164,6 +167,8 @@ func (e *Engine) Sync(ctx context.Context, sessionID string) (SyncResult, error)
 	if ctx.Err() != nil {
 		return SyncResult{Mirror: res}, ctx.Err()
 	}
+	// The cause goes to the log (T9): internal/github builds its errors without
+	// the response body or the token, and metrics_test.go proves it end to end.
 	e.logf("githubsync: session %s: mirror failed: %v", sessionID, err)
 	return e.onFailure(ctx, sessionID, repo, res, err)
 }
@@ -194,7 +199,7 @@ func (e *Engine) onSuccess(ctx context.Context, sessionID string, before Repo, r
 }
 
 func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, res MirrorResult, cause error) (SyncResult, error) {
-	out := SyncResult{Mirror: res}
+	out := SyncResult{Mirror: res, Attempt: before.Attempts}
 	fail := func(state, reason string) (SyncResult, error) {
 		if err := e.store.SetState(ctx, sessionID, state, reason); err != nil {
 			return SyncResult{}, fmt.Errorf("githubsync: set state: %w", err)
@@ -243,6 +248,7 @@ func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, r
 	if err != nil {
 		return SyncResult{}, fmt.Errorf("githubsync: bump attempt: %w", err)
 	}
+	out.Attempt = attempts
 	if attempts >= MaxTransientAttempts {
 		return fail(StateFailed, ReasonGitHubUnavailable)
 	}
