@@ -155,6 +155,9 @@ func (e *Engine) Sync(ctx context.Context, sessionID string) (SyncResult, error)
 	}
 	if until.After(now) {
 		if err := e.store.Defer(ctx, sessionID, ReasonRateLimited, until); err != nil {
+			if errors.Is(err, ErrStateChanged) {
+				return SyncResult{Outcome: OutcomeSkipped}, nil
+			}
 			return SyncResult{}, fmt.Errorf("githubsync: defer: %w", err)
 		}
 		return SyncResult{Outcome: OutcomeRateLimit, Reason: ReasonRateLimited, NextAttemptAt: until}, nil
@@ -192,7 +195,10 @@ func (e *Engine) onSuccess(ctx context.Context, sessionID string, before Repo, r
 	if n := len(tips); n > 0 && after.SyncedSHA == tips[n-1].SHA {
 		state, outcome = StateSynced, OutcomeSynced
 	}
-	if err := e.store.SetState(ctx, sessionID, state, ""); err != nil {
+	if err := e.store.SetStateIfActive(ctx, sessionID, state, ""); err != nil {
+		if errors.Is(err, ErrStateChanged) {
+			return SyncResult{Outcome: OutcomeSkipped, Mirror: res}, nil
+		}
 		return SyncResult{}, fmt.Errorf("githubsync: set state: %w", err)
 	}
 	return SyncResult{Outcome: outcome, Mirror: res}, nil
@@ -201,7 +207,10 @@ func (e *Engine) onSuccess(ctx context.Context, sessionID string, before Repo, r
 func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, res MirrorResult, cause error) (SyncResult, error) {
 	out := SyncResult{Mirror: res, Attempt: before.Attempts}
 	fail := func(state, reason string) (SyncResult, error) {
-		if err := e.store.SetState(ctx, sessionID, state, reason); err != nil {
+		if err := e.store.SetStateIfActive(ctx, sessionID, state, reason); err != nil {
+			if errors.Is(err, ErrStateChanged) {
+				return SyncResult{Outcome: OutcomeSkipped, Mirror: res}, nil
+			}
 			return SyncResult{}, fmt.Errorf("githubsync: set state: %w", err)
 		}
 		out.Reason = reason
@@ -245,6 +254,9 @@ func (e *Engine) onFailure(ctx context.Context, sessionID string, before Repo, r
 	n := before.Attempts + 1
 	next := e.now().Add(e.backoff(n))
 	attempts, err := e.store.BumpAttempt(ctx, sessionID, ReasonGitHubUnavailable, next)
+	if errors.Is(err, ErrStateChanged) {
+		return SyncResult{Outcome: OutcomeSkipped, Mirror: res}, nil
+	}
 	if err != nil {
 		return SyncResult{}, fmt.Errorf("githubsync: bump attempt: %w", err)
 	}
@@ -271,6 +283,9 @@ func (e *Engine) onRateLimit(ctx context.Context, sessionID string, resetAt time
 		return SyncResult{}, fmt.Errorf("githubsync: set global backoff: %w", err)
 	}
 	if err := e.store.Defer(ctx, sessionID, ReasonRateLimited, until); err != nil {
+		if errors.Is(err, ErrStateChanged) {
+			return SyncResult{Outcome: OutcomeSkipped, Mirror: out.Mirror}, nil
+		}
 		return SyncResult{}, fmt.Errorf("githubsync: defer: %w", err)
 	}
 	out.Outcome, out.Reason, out.NextAttemptAt = OutcomeRateLimit, ReasonRateLimited, until

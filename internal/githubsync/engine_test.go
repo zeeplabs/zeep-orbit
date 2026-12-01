@@ -164,9 +164,19 @@ func (s *fakeStore) SetState(_ context.Context, _ string, state, reason string) 
 	return nil
 }
 
+func (s *fakeStore) SetStateIfActive(ctx context.Context, id, state, reason string) error {
+	if s.repo.State != StatePending && s.repo.State != StateSynced {
+		return ErrStateChanged
+	}
+	return s.SetState(ctx, id, state, reason)
+}
+
 func (s *fakeStore) BumpAttempt(_ context.Context, _ string, reason string, next time.Time) (int, error) {
 	if !validReason(reason) {
 		return 0, ErrInvalidArgument
+	}
+	if s.repo.State != StatePending && s.repo.State != StateSynced {
+		return 0, ErrStateChanged
 	}
 	s.repo.State, s.repo.Reason = StatePending, reason
 	s.repo.Attempts++
@@ -177,6 +187,9 @@ func (s *fakeStore) BumpAttempt(_ context.Context, _ string, reason string, next
 func (s *fakeStore) Defer(_ context.Context, _ string, reason string, next time.Time) error {
 	if !validReason(reason) {
 		return ErrInvalidArgument
+	}
+	if s.repo.State != StatePending && s.repo.State != StateSynced {
+		return ErrStateChanged
 	}
 	s.repo.State, s.repo.Reason, s.repo.NextAttemptAt = StatePending, reason, next
 	return nil

@@ -63,6 +63,10 @@ type Store interface {
 
 	// Failure model (sync.go). Reasons are fixed codes; see store.go.
 	SetState(ctx context.Context, sessionID, state, reason string) error
+	// SetStateIfActive, BumpAttempt and Defer write a pass's outcome only while
+	// the row is still pending or synced (ErrStateChanged otherwise); Sync treats
+	// that as "someone else decided" and leaves the row as it is.
+	SetStateIfActive(ctx context.Context, sessionID, state, reason string) error
 	BumpAttempt(ctx context.Context, sessionID, reason string, nextAttemptAt time.Time) (int, error)
 	Defer(ctx context.Context, sessionID, reason string, nextAttemptAt time.Time) error
 	ResetAttempts(ctx context.Context, sessionID string) error
