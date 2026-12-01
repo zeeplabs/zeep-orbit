@@ -4,12 +4,18 @@ import (
 	"context"
 	"errors"
 	"testing"
+
+	"github.com/zeeplabs/zeep-orbit/internal/github"
 )
 
 type failingHead struct{ err error }
 
 func (f failingHead) BranchHead(context.Context, string, string, string) (RemoteCommit, error) {
 	return RemoteCommit{}, f.err
+}
+
+func (f failingHead) RepoExists(context.Context, string, string) (bool, error) {
+	return false, f.err
 }
 
 func divergedStore(remote string) *fakeStore {
@@ -67,6 +73,23 @@ func TestRetryDivergedStaysRefusedWhenTheBranchIsNotWhereOrbitLeftIt(t *testing.
 				t.Fatalf("a refused retry must not write to GitHub: %v", gh.pushes)
 			}
 		})
+	}
+}
+
+// A deleted repository is not a divergence the user can reconcile on GitHub: the
+// caller gets the repository-not-found error and the row stays as it was.
+func TestRetryDivergedRepositoryDeletedIsNotADivergence(t *testing.T) {
+	gh := newFakeRemote()
+	gh.repoMissing = true
+	st := divergedStore("r1")
+	before := st.repo
+
+	err := RetryDiverged(context.Background(), st, gh, "s1")
+	if !errors.Is(err, github.ErrRepoNotFound) || errors.Is(err, ErrRetryDiverged) {
+		t.Fatalf("err = %v, want github.ErrRepoNotFound", err)
+	}
+	if st.repo != before {
+		t.Fatalf("the row changed: %+v -> %+v", before, st.repo)
 	}
 }
 

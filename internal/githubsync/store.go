@@ -165,6 +165,26 @@ func (s *PGStore) DeleteUncreated(ctx context.Context, sessionID string) (bool, 
 	return tag.RowsAffected() == 1, nil
 }
 
+// DeleteDivergedFirstPush removes the row of a session whose very first push was
+// found diverged: the repository exists on GitHub but Orbit never recorded a
+// remote head for it (remote_sha empty), nothing was mirrored and no turn commit
+// is recorded, so there is nothing to compare orbit/work with and RetryDiverged
+// can never accept it. It lets the create route record a new repository. Only the
+// row goes: the repository on GitHub, with whatever was pushed there, is left
+// exactly as it is. It reports whether a row was removed; a diverged row that has
+// a recorded head (it can still be reconciled) is never touched.
+func (s *PGStore) DeleteDivergedFirstPush(ctx context.Context, sessionID string) (bool, error) {
+	tag, err := s.pool.Exec(ctx, `
+		DELETE FROM zeep_system.builder_repos r
+		WHERE r.session_id = $1 AND r.state = $2 AND r.remote_sha = '' AND r.synced_sha = ''
+		  AND NOT EXISTS (SELECT 1 FROM zeep_system.builder_repo_commits c WHERE c.session_id = r.session_id)`,
+		sessionID, StateDiverged)
+	if err != nil {
+		return false, fmt.Errorf("githubsync: delete diverged first-push repo row: %w", err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
 // SessionArchived reports whether the builder session is archived
 // (builder_sessions.status = 'archived'). ErrNotFound when the session does
 // not exist.

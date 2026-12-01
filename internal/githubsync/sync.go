@@ -342,6 +342,9 @@ func RetryManual(ctx context.Context, st Store, sessionID string) error {
 // RetryDiverged needs.
 type HeadReader interface {
 	BranchHead(ctx context.Context, owner, repo, branch string) (RemoteCommit, error)
+	// RepoExists tells a deleted branch from a deleted repository: a missing
+	// ref answers the same for both.
+	RepoExists(ctx context.Context, owner, repo string) (bool, error)
 }
 
 // RetryDiverged is the way out of the diverged state. The engine marked the
@@ -352,7 +355,8 @@ type HeadReader interface {
 // it (the divergence happened on the very first push, so there is nothing to
 // compare with), ErrRetryDiverged and nothing is written. It only reads: it
 // never writes to GitHub, so it cannot overwrite what was pushed outside Orbit.
-// A GitHub read failure is returned wrapped, with the state untouched. The
+// A repository that no longer exists is github.ErrRepoNotFound (wrapped), not a
+// divergence. A GitHub read failure is returned wrapped, with the state untouched. The
 // caller holds the session lock.
 func RetryDiverged(ctx context.Context, st Store, gh HeadReader, sessionID string) error {
 	repo, err := st.GetRepo(ctx, sessionID)
@@ -369,7 +373,19 @@ func RetryDiverged(ctx context.Context, st Store, gh HeadReader, sessionID strin
 	if err != nil {
 		return fmt.Errorf("githubsync: read %s: %w", BranchWork, err)
 	}
-	if !head.Exists || !strings.EqualFold(head.SHA, repo.RemoteSHA) {
+	if !head.Exists {
+		// The same missing ref for a deleted branch and a deleted repository:
+		// only the first is a divergence the user can reconcile.
+		found, err := gh.RepoExists(ctx, repo.Owner, repo.Name)
+		if err != nil {
+			return fmt.Errorf("githubsync: check repository: %w", err)
+		}
+		if !found {
+			return fmt.Errorf("githubsync: %s/%s: %w", repo.Owner, repo.Name, github.ErrRepoNotFound)
+		}
+		return ErrRetryDiverged
+	}
+	if !strings.EqualFold(head.SHA, repo.RemoteSHA) {
 		return ErrRetryDiverged
 	}
 	// Attempts first, as in RetryManual: a crash in between leaves a diverged

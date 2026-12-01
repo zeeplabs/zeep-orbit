@@ -430,3 +430,27 @@ func TestServerBuilderRepoNameRoute_RateLimited(t *testing.T) {
 		t.Fatalf("call 31: %d %s, want 429", code, body)
 	}
 }
+
+// The repository sync retry reads GitHub when the repository is diverged, so it
+// shares the AI limiter too: the 31st call in the minute is a 429, answered
+// before the handler runs.
+func TestServerBuilderRepoSyncRoute_RateLimited(t *testing.T) {
+	pool, cookie, _ := builderRoutesTestPool(t)
+	s, err := New(registry.New(), pool, 0, WithBuilder(dashboard.BuilderHandlerConfig{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Router())
+	defer ts.Close()
+
+	rt := builderRoute{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/repo/sync"}
+	for i := 1; i <= 30; i++ {
+		// Whatever the handler answers for a session it does not have, the limiter counts it.
+		if code, body := doReq(t, ts.URL, rt, cookie); code == http.StatusTooManyRequests {
+			t.Fatalf("call %d: 429 %s, want the handler to answer", i, body)
+		}
+	}
+	if code, body := doReq(t, ts.URL, rt, cookie); code != http.StatusTooManyRequests {
+		t.Fatalf("call 31: %d %s, want 429", code, body)
+	}
+}
