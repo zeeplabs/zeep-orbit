@@ -81,6 +81,9 @@ type RateLimitError struct {
 }
 
 func (e *RateLimitError) Error() string {
+	if e.ResetAt.IsZero() {
+		return "github: rate limited"
+	}
 	return fmt.Sprintf("github: rate limited, resets at %s", e.ResetAt.Format(time.RFC3339))
 }
 
@@ -416,28 +419,54 @@ func (c *Client) doAuthenticated(ctx context.Context, method, url string, body [
 }
 
 // rateLimitErrorFromResponse checks GitHub's rate-limit headers on a 403 or
-// 429 response and returns a *RateLimitError if the installation has
-// exhausted its quota (X-RateLimit-Remaining == "0"). It returns nil when the
-// headers are absent or indicate remaining quota, meaning the caller should
-// treat the response as a genuine error rather than rate limiting.
+// 429 response and returns a *RateLimitError when the installation has
+// exhausted its quota (X-RateLimit-Remaining == "0"), when the response carries
+// a usable Retry-After (the secondary limit), or when the status is 429. It
+// returns nil otherwise, meaning the caller should treat the response as a
+// genuine error (a 403 without a rate signal is a permission problem).
 func rateLimitErrorFromResponse(resp *http.Response) error {
-	remaining := resp.Header.Get("X-RateLimit-Remaining")
-	if remaining == "" {
-		return nil
-	}
-	n, err := strconv.Atoi(remaining)
-	if err != nil || n != 0 {
-		return nil
-	}
-
-	resetAt := time.Time{}
-	if resetStr := resp.Header.Get("X-RateLimit-Reset"); resetStr != "" {
-		if unix, err := strconv.ParseInt(resetStr, 10, 64); err == nil {
-			resetAt = time.Unix(unix, 0)
+	if n, err := strconv.Atoi(resp.Header.Get("X-RateLimit-Remaining")); err == nil && n == 0 {
+		resetAt := time.Time{}
+		if resetStr := resp.Header.Get("X-RateLimit-Reset"); resetStr != "" {
+			if unix, err := strconv.ParseInt(resetStr, 10, 64); err == nil {
+				resetAt = time.Unix(unix, 0)
+			}
 		}
+		return &RateLimitError{ResetAt: resetAt}
 	}
 
-	return &RateLimitError{ResetAt: resetAt}
+	// The secondary (abuse) limit answers 403 or 429 with a Retry-After and
+	// usually leaves X-RateLimit-Remaining above zero: it is a pause, not a
+	// permission problem.
+	if at, ok := retryAfterTime(resp.Header.Get("Retry-After"), time.Now()); ok {
+		return &RateLimitError{ResetAt: at}
+	}
+	if resp.StatusCode == http.StatusTooManyRequests {
+		// 429 without a usable header: still a rate limit, with no reset time
+		// (the caller falls back to its default pause).
+		return &RateLimitError{}
+	}
+	return nil
+}
+
+// retryAfterTime parses a Retry-After header, either delta-seconds or an HTTP
+// date, into the time the pause ends. ok is false when the header is absent or
+// unusable.
+func retryAfterTime(v string, now time.Time) (time.Time, bool) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return time.Time{}, false
+	}
+	if secs, err := strconv.ParseInt(v, 10, 64); err == nil {
+		if secs < 0 {
+			return time.Time{}, false
+		}
+		return now.Add(time.Duration(secs) * time.Second), true
+	}
+	if at, err := http.ParseTime(v); err == nil {
+		return at, true
+	}
+	return time.Time{}, false
 }
 
 // unexpectedStatusError builds a generic error for status codes not
