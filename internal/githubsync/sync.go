@@ -25,6 +25,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"github.com/zeeplabs/zeep-orbit/internal/github"
@@ -56,6 +57,8 @@ var (
 	ErrRetryDiverged = errors.New("githubsync: repository diverged, manual retry is not allowed")
 	// ErrRetryNotFailed: manual retry only applies to a failed repository.
 	ErrRetryNotFailed = errors.New("githubsync: repository is not in the failed state")
+	// ErrRetryNotDiverged: RetryDiverged only applies to a diverged repository.
+	ErrRetryNotDiverged = errors.New("githubsync: repository is not in the diverged state")
 )
 
 // Outcome is what one Sync pass ended in.
@@ -316,6 +319,51 @@ func RetryManual(ctx context.Context, st Store, sessionID string) error {
 	}
 	// Attempts first: a crash in between leaves a failed row that can be
 	// retried again, never a pending one with its old counter.
+	if err := st.ResetAttempts(ctx, sessionID); err != nil {
+		return fmt.Errorf("githubsync: reset attempts: %w", err)
+	}
+	if err := st.SetState(ctx, sessionID, StatePending, ""); err != nil {
+		return fmt.Errorf("githubsync: set state: %w", err)
+	}
+	return nil
+}
+
+// HeadReader reads the head of a remote branch: the part of Writer that
+// RetryDiverged needs.
+type HeadReader interface {
+	BranchHead(ctx context.Context, owner, repo, branch string) (RemoteCommit, error)
+}
+
+// RetryDiverged is the way out of the diverged state. The engine marked the
+// repository diverged because orbit/work was not where Orbit left it
+// (builder_repos.remote_sha). If the user put it back there, the mirror can
+// continue: the state goes back to pending, due now, with the attempts reset.
+// If orbit/work is anywhere else (or gone), or Orbit never recorded a head for
+// it (the divergence happened on the very first push, so there is nothing to
+// compare with), ErrRetryDiverged and nothing is written. It only reads: it
+// never writes to GitHub, so it cannot overwrite what was pushed outside Orbit.
+// A GitHub read failure is returned wrapped, with the state untouched. The
+// caller holds the session lock.
+func RetryDiverged(ctx context.Context, st Store, gh HeadReader, sessionID string) error {
+	repo, err := st.GetRepo(ctx, sessionID)
+	if err != nil {
+		return err
+	}
+	if repo.State != StateDiverged {
+		return ErrRetryNotDiverged
+	}
+	if repo.RemoteSHA == "" {
+		return ErrRetryDiverged
+	}
+	head, err := gh.BranchHead(ctx, repo.Owner, repo.Name, BranchWork)
+	if err != nil {
+		return fmt.Errorf("githubsync: read %s: %w", BranchWork, err)
+	}
+	if !head.Exists || !strings.EqualFold(head.SHA, repo.RemoteSHA) {
+		return ErrRetryDiverged
+	}
+	// Attempts first, as in RetryManual: a crash in between leaves a diverged
+	// row that can be retried again.
 	if err := st.ResetAttempts(ctx, sessionID); err != nil {
 		return fmt.Errorf("githubsync: reset attempts: %w", err)
 	}
