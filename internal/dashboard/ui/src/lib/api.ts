@@ -2486,6 +2486,11 @@ export type BuilderPublishConflictReason =
   | 'turn_in_progress'
   | 'publish_in_progress'
   | 'remote_moved'
+  | 'no_repository' // github_sync is auto, GitHub is ready and the project has no repository yet
+  | 'sync_off' // the project has a repository but github_sync is off
+  | 'sync_failed'
+  | 'sync_diverged'
+  | 'sync_pending'
 
 // -- GitHub sync (ai-builder-github-sync) --
 

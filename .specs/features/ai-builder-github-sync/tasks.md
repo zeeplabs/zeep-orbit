@@ -29,7 +29,7 @@ Commits only when the user asks (AGENTS.md section 2); one commit per task when 
 | T16 | Done | `96eed88` |
 | T26 | Done | `92f3ace` |
 | T21 | Partial: types and the `status`, `repo-name` hooks; the create-repository and retry hooks wait for T15 | `9c22b6e` |
-| T23 | Done except the "no repository" reason (see the T23 note); adds `head_remote_sha` to the repo block | `3a0d7f0`, `9c22b6e` |
+| T23 | Done (2026-12-01): the Publish button now maps the five 409 reasons from T17/T18 (`no_repository`, `sync_off`, `sync_failed`, `sync_diverged`, `sync_pending`) to localized messages (en, pt-BR); adds `head_remote_sha` to the repo block | `3a0d7f0`, `9c22b6e` |
 | T22 | Done for the new-project dialog; the home chat and the projects page still create without a name (the server then uses the suggestion) | `afc662f` |
 | T24 | Partial: chip and notices (failed, diverged, saved in Orbit only); Retry, Create repository and the per-turn commit link wait for T15 | `48b840c` |
 | T25 | Done | `9c22b6e` |

@@ -620,6 +620,11 @@ export const PUBLISH_REASONS = [
   'turn_in_progress',
   'publish_in_progress',
   'remote_moved',
+  'no_repository',
+  'sync_off',
+  'sync_failed',
+  'sync_diverged',
+  'sync_pending',
 ] as const
 
 export const UNAVAILABLE_REASONS = [

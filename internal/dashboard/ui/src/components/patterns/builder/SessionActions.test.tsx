@@ -216,6 +216,23 @@ describe('Publish button gating', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/GitHub/)
   })
 
+  test.each([
+    ['no_repository', /no GitHub repository yet/],
+    ['sync_off', /sync is off/],
+    ['sync_failed', /last GitHub sync failed/],
+    ['sync_diverged', /changed on GitHub outside Orbit/],
+    ['sync_pending', /still being saved to GitHub/],
+  ])('the %s 409 shows its own localized message', async (reason, text) => {
+    mutate.mockImplementation((_v: unknown, opts: { onError: (e: Error) => void }) => {
+      opts.onError(new ApiError(reason, 409, reason))
+    })
+    setup()
+    const user = userEvent.setup()
+    await user.click(publishButton())
+    await user.click(screen.getByRole('button', { name: 'Publish' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(text)
+  })
+
   test('confirming an enabled Publish calls the publish mutation once', async () => {
     mutate.mockImplementation((_v: unknown, opts: { onSuccess: (r: BuilderPublishResult) => void }) => {
       opts.onSuccess({ frontend_app: { custom_domain: '', deploy_url: 'https://x.example.com' }, published_sha: 'r', republish: false } as BuilderPublishResult)
