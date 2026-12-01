@@ -1,5 +1,5 @@
 import { describe, test, expect, vi, beforeEach } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { ApiError, type BuilderGitHubStatus, type BuilderRepo } from '@/lib/api'
@@ -20,11 +20,23 @@ const retryMutate = vi.fn()
 let createState: { isPending: boolean; error: Error | null }
 let retryState: { isPending: boolean; error: Error | null }
 
+const createReset = vi.fn()
+
+// The name step asks the repo-name route: the suggestion for a title is free, a typed name is free
+// unless it is 'taken-name'.
 vi.mock('@/lib/api', async (orig) => ({
   ...(await orig<typeof import('@/lib/api')>()),
   useBuilderGitHubStatus: () => status,
-  useCreateBuilderRepo: () => ({ mutate: createMutate, ...createState }),
+  useCreateBuilderRepo: () => ({ mutate: createMutate, reset: createReset, ...createState }),
   useRetryBuilderRepoSync: () => ({ mutate: retryMutate, ...retryState }),
+  useBuilderRepoName: (kind: string, value: string, enabled: boolean) => {
+    if (!enabled) return { data: undefined, isLoading: false, isError: false }
+    if (kind === 'title') return { data: { suggestion: 'my-app', available: true }, isLoading: false, isError: false }
+    if (value === 'taken-name') {
+      return { data: { valid: true, available: false, reason: 'name_taken' }, isLoading: false, isError: false }
+    }
+    return { data: { valid: true, available: true, reason: '' }, isLoading: false, isError: false }
+  },
 }))
 
 import { RepoActions, RepoChip, RepoNotices } from './RepoStatus'
@@ -38,6 +50,7 @@ const repo = (over: Partial<BuilderRepo> = {}): BuilderRepo => ({
   synced_at: '2026-11-20T10:00:00Z',
   synced_turn_seq: 2,
   head_remote_sha: 'remote-head',
+  remote_sha: '',
   ...over,
 })
 
@@ -48,6 +61,7 @@ beforeEach(() => {
   createState = { isPending: false, error: null }
   retryState = { isPending: false, error: null }
   createMutate.mockReset()
+  createReset.mockReset()
   retryMutate.mockReset()
   window.sessionStorage.clear()
 })
@@ -116,6 +130,20 @@ describe('RepoNotices: failed and diverged', () => {
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent('Orbit stopped copying this project there')
     expect(alert).toHaveTextContent('Nothing was overwritten')
+  })
+
+  test('diverged tells which commit to put the branch back on when Orbit recorded one', () => {
+    wrap(<RepoNotices repo={repo({ state: 'diverged', reason: 'remote_moved', remote_sha: 'abc123def' })} archived={false} />)
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('commit abc123def')
+    expect(alert).toHaveTextContent('Check and resume sync')
+  })
+
+  test('diverged on the first copy says there is nothing to compare with and does not promise a resume', () => {
+    wrap(<RepoNotices repo={repo({ state: 'diverged', reason: 'remote_moved', remote_sha: '' })} archived={false} />)
+    const alert = screen.getByRole('alert')
+    expect(alert).toHaveTextContent('no earlier commit to compare with')
+    expect(alert).not.toHaveTextContent('Check and resume sync')
   })
 
   test('synced, pending and off say nothing below the header', () => {
@@ -191,20 +219,92 @@ describe('RepoNotices: saved in Orbit only', () => {
 
 describe('RepoActions', () => {
   const actions = (over: Partial<React.ComponentProps<typeof RepoActions>> = {}) =>
-    wrap(<RepoActions sessionId="s1" repo={null} archived={false} published={false} {...over} />)
+    wrap(<RepoActions sessionId="s1" title="My App" repo={null} archived={false} published={false} {...over} />)
 
-  test('a project with no repository gets Create repository, which calls the mutation once', async () => {
-    actions()
+  // The button opens the name step; the repository is created from its confirm button.
+  const openCreate = async (name = 'Create GitHub repository') => {
     const user = userEvent.setup()
-    await user.click(screen.getByRole('button', { name: 'Create GitHub repository' }))
+    await user.click(screen.getByRole('button', { name }))
+    return user
+  }
+
+  test('a project with no repository gets Create repository: the click asks for a name, the confirm sends it', async () => {
+    actions()
+    const user = await openCreate()
+    expect(createMutate).not.toHaveBeenCalled()
+    // Pre-filled with the suggestion from the title, which is free.
+    expect(screen.getByRole('textbox', { name: 'Repository name' })).toHaveValue('my-app')
+    await user.click(screen.getByRole('button', { name: 'Create repository' }))
     expect(createMutate).toHaveBeenCalledOnce()
+    expect(createMutate.mock.calls[0][0]).toEqual({ name: 'my-app' })
     expect(retryMutate).not.toHaveBeenCalled()
+  })
+
+  test('the name can be changed, and a taken name blocks the confirm', async () => {
+    actions()
+    const user = await openCreate()
+    const field = screen.getByRole('textbox', { name: 'Repository name' })
+    await user.clear(field)
+    await user.type(field, 'taken-name')
+    expect(await screen.findByText(/already exists/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Create repository' })).toBeDisabled()
+
+    await user.clear(field)
+    await user.type(field, 'my-other-app')
+    // The check is debounced: the confirm stays disabled until it answered.
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Create repository' })).toBeEnabled())
+    await user.click(screen.getByRole('button', { name: 'Create repository' }))
+    expect(createMutate.mock.calls[0][0]).toEqual({ name: 'my-other-app' })
   })
 
   test('a creation that failed (no url) offers Create again, not Retry', () => {
     actions({ repo: repo({ state: 'failed', html_url: '' }) })
     expect(screen.getByRole('button', { name: 'Create GitHub repository' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Retry sync' })).not.toBeInTheDocument()
+  })
+
+  // The defect: after repo_name_taken the same slug was sent on every click. The field starts from
+  // a fresh suggestion, not from the taken name.
+  test('after repo_name_taken the field starts from the suggestion, not the taken name', async () => {
+    actions({ repo: repo({ state: 'failed', html_url: '', name: 'taken-name', reason: 'repo_name_taken' }) })
+    await openCreate()
+    expect(screen.getByRole('textbox', { name: 'Repository name' })).toHaveValue('my-app')
+  })
+
+  test('after a failure that was not the name, the field keeps the name the user chose', async () => {
+    actions({ repo: repo({ state: 'failed', html_url: '', name: 'chosen-name', reason: 'github_unavailable' }) })
+    await openCreate()
+    expect(screen.getByRole('textbox', { name: 'Repository name' })).toHaveValue('chosen-name')
+  })
+
+  test('a diverged first push (no recorded head) offers a new repository, not the resume', async () => {
+    actions({ repo: repo({ state: 'diverged', reason: 'remote_moved', remote_sha: '' }) })
+    expect(screen.queryByRole('button', { name: 'Check and resume sync' })).not.toBeInTheDocument()
+    const user = await openCreate('Create a new repository')
+    expect(screen.getByText(/found changes made outside Orbit/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create repository' }))
+    expect(createMutate).toHaveBeenCalledOnce()
+    expect(retryMutate).not.toHaveBeenCalled()
+  })
+
+  test('the new repository of a diverged first push needs GitHub ready and an unpublished project', () => {
+    status = { data: { ...okStatus, eligible: false, reason: 'github_not_configured', org: '' } }
+    const notReady = actions({ repo: repo({ state: 'diverged', remote_sha: '' }) })
+    expect(notReady.container).toBeEmptyDOMElement()
+    notReady.unmount()
+
+    status = { data: okStatus }
+    const published = actions({ repo: repo({ state: 'diverged', remote_sha: '' }), published: true })
+    expect(published.container).toBeEmptyDOMElement()
+  })
+
+  test('while the create runs the confirm is disabled and busy', async () => {
+    createState = { isPending: true, error: null }
+    actions()
+    await openCreate()
+    const confirm = screen.getByRole('button', { name: 'Creating repository…' })
+    expect(confirm).toBeDisabled()
+    expect(confirm).toHaveAttribute('aria-busy', 'true')
   })
 
   test('a failed sync of an existing repository gets Retry sync, which calls the mutation once', async () => {
@@ -216,8 +316,8 @@ describe('RepoActions', () => {
     expect(screen.queryByRole('button', { name: 'Create GitHub repository' })).not.toBeInTheDocument()
   })
 
-  test('a diverged repository gets Check and resume sync, which calls the retry mutation once', async () => {
-    actions({ repo: repo({ state: 'diverged', reason: 'remote_moved' }) })
+  test('a diverged repository with a recorded head gets Check and resume sync, which calls the retry mutation once', async () => {
+    actions({ repo: repo({ state: 'diverged', reason: 'remote_moved', remote_sha: 'abc123' }) })
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Check and resume sync' }))
     expect(retryMutate).toHaveBeenCalledOnce()
@@ -251,14 +351,6 @@ describe('RepoActions', () => {
     expect(published.container).toBeEmptyDOMElement()
   })
 
-  test('while the create runs the button is disabled and busy', () => {
-    createState = { isPending: true, error: null }
-    actions()
-    const button = screen.getByRole('button', { name: 'Creating repository…' })
-    expect(button).toBeDisabled()
-    expect(button).toHaveAttribute('aria-busy', 'true')
-  })
-
   test('while the retry runs the button is disabled and busy', () => {
     retryState = { isPending: true, error: null }
     actions({ repo: repo({ state: 'failed' }) })
@@ -275,11 +367,13 @@ describe('RepoActions', () => {
     ['not_organization', /isn't installed on an organization/],
     ['sync_in_progress', /being synced right now/],
     ['github_unavailable', /couldn't be reached after several attempts/],
+    ['repo_name_taken', /already exists in the organization/],
     ['a_code_from_a_newer_server', /That didn't work/],
-  ])('a refused create with reason %s says so in a localized alert', (reason, text) => {
+  ])('a refused create with reason %s says so in a localized alert in the dialog', async (reason, text) => {
     createState = { isPending: false, error: new ApiError('raw english text', 409, reason) }
     actions()
-    expect(screen.getByRole('alert')).toHaveTextContent(text)
+    await openCreate()
+    expect(screen.getByRole('dialog')).toHaveTextContent(text)
     expect(screen.queryByText('raw english text')).not.toBeInTheDocument()
   })
 
@@ -303,7 +397,7 @@ describe('RepoActions', () => {
     ['diverged', /Reconcile it on GitHub first/],
   ])('a diverged retry refused with %s says so in a localized alert', (reason, text) => {
     retryState = { isPending: false, error: new ApiError('raw english text', 502, reason) }
-    actions({ repo: repo({ state: 'diverged' }) })
+    actions({ repo: repo({ state: 'diverged', remote_sha: 'abc123' }) })
     expect(screen.getByRole('alert')).toHaveTextContent(text)
   })
 

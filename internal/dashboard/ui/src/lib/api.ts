@@ -2040,6 +2040,12 @@ export interface BuilderRepo {
    * local head_sha.
    */
   head_remote_sha: string
+  /**
+   * The commit Orbit last left orbit/work at, only while the repository is diverged. '' otherwise,
+   * and '' when the divergence was found on the very first push: there is nothing to compare with,
+   * so the sync cannot resume and the project can only get a new repository.
+   */
+  remote_sha: string
 }
 
 export interface BuilderSession {
@@ -3229,16 +3235,23 @@ export type BuilderRepoActionReason =
   | 'internal_error'
 
 /**
- * Creates the GitHub repository of a project that has none, or replaces a failed creation. The
- * server picks the name from the project title (an explicit name is accepted but the UI does not
- * ask for one here). 201 with the repository view; 409/502 arrive as ApiError.reason
- * (BuilderRepoActionReason). The session is refreshed on error too: a 409 means another tab or
- * the runner already changed the repository.
+ * Creates the GitHub repository of a project that has none, replaces a failed creation, or gives a
+ * new repository to a project whose first copy was found diverged. `name` is the repository name
+ * the user confirmed; without it the server uses the name recorded by a failed creation, or the
+ * suggestion from the title (numbered when taken). 201 with the repository view; 409/502 arrive as
+ * ApiError.reason (BuilderRepoActionReason). The session is refreshed on error too: a 409 means
+ * another tab or the runner already changed the repository.
  */
-export function useCreateBuilderRepo(sessionId: string): UseMutationResult<BuilderRepo, Error, void> {
+export function useCreateBuilderRepo(
+  sessionId: string,
+): UseMutationResult<BuilderRepo, Error, { name?: string } | void> {
   const qc = useQueryClient()
   return useMutation({
-    mutationFn: () => apiFetch<BuilderRepo>(`${builderSessionPath(sessionId)}/repo`, jsonRequest('POST')),
+    mutationFn: (input) =>
+      apiFetch<BuilderRepo>(
+        `${builderSessionPath(sessionId)}/repo`,
+        jsonRequest('POST', input && input.name ? { name: input.name } : undefined),
+      ),
     onSettled: () => {
       qc.invalidateQueries({ queryKey: builderKeys.session(sessionId) })
       qc.invalidateQueries({ queryKey: builderKeys.sessions() })
@@ -3250,9 +3263,11 @@ export function useCreateBuilderRepo(sessionId: string): UseMutationResult<Build
 }
 
 /**
- * Asks for a sync of a project whose last sync failed. 202 with the repository view: the work is
- * done by the runner, so the state is refreshed rather than waited on. A diverged repository is
- * refused (409 'diverged') and nothing is written.
+ * Asks for a sync of a project whose last sync failed, or resumes a diverged one. 202 with the
+ * repository view: the work is done by the runner, so the state is refreshed rather than waited
+ * on. For a diverged repository the server only reads GitHub: it answers 202 (back to pending)
+ * when orbit/work is where Orbit left it, 409 'diverged' (nothing written) when it is not, and
+ * 502 with the repository's own reason when GitHub could not be read.
  */
 export function useRetryBuilderRepoSync(sessionId: string): UseMutationResult<BuilderRepo, Error, void> {
   const qc = useQueryClient()
