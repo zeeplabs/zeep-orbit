@@ -18,6 +18,8 @@ type fakeCommit struct {
 	parent  string
 	message string
 	files   map[string]string // path -> content, the whole tree of the commit
+	// placeholder marks the "Initialize repository" commit of an empty repository.
+	placeholder bool
 }
 
 // fakeRemote is an in-memory GitHub: branches point at commits and every
@@ -32,6 +34,12 @@ type fakeRemote struct {
 	commitTrees  int
 	refCreations int
 	repoMissing  bool
+
+	// emptyRepo makes a first CommitTree create the placeholder commit first, like
+	// the real writer does on an empty repository; dieAfterPlaceholder then makes
+	// that call fail right after it (the placeholder stays on main).
+	emptyRepo           bool
+	dieAfterPlaceholder bool
 }
 
 func newFakeRemote() *fakeRemote {
@@ -48,7 +56,8 @@ func (r *fakeRemote) BranchHead(_ context.Context, _, _, branch string) (RemoteC
 	if !ok {
 		return RemoteCommit{}, nil
 	}
-	return RemoteCommit{Exists: true, SHA: sha, Message: r.commits[sha].message}, nil
+	c := r.commits[sha]
+	return RemoteCommit{Exists: true, SHA: sha, Message: c.message, Placeholder: c.placeholder}, nil
 }
 
 func (r *fakeRemote) RepoExists(context.Context, string, string) (bool, error) {
@@ -79,8 +88,22 @@ func (r *fakeRemote) CommitIncremental(_ context.Context, _, _, branch string, c
 }
 
 func (r *fakeRemote) CommitTree(_ context.Context, _, _, branch string, files []github.TreeFile, message, expectedParent string) (string, error) {
-	if _, exists := r.branches[branch]; exists || expectedParent != "" {
+	head, exists := r.branches[branch]
+	if exists != (expectedParent != "") || (exists && head != expectedParent) {
 		return "", github.ErrRemoteMoved
+	}
+	if !exists && r.emptyRepo {
+		// The real writer: the empty repository refuses blobs, so it first makes
+		// the placeholder commit and builds the real one on top of it.
+		ph := r.newSHA()
+		r.commits[ph] = &fakeCommit{sha: ph, message: "Initialize repository", files: map[string]string{".orbit-init": "initialized\n"}, placeholder: true}
+		r.branches[branch] = ph
+		r.pushes = append(r.pushes, branch+":"+ph)
+		if r.dieAfterPlaceholder {
+			r.dieAfterPlaceholder = false
+			return "", errors.New("github: unexpected response status 502")
+		}
+		expectedParent = ph
 	}
 	tree := map[string]string{}
 	for _, f := range files {
@@ -88,7 +111,7 @@ func (r *fakeRemote) CommitTree(_ context.Context, _, _, branch string, files []
 	}
 	r.commitTrees++
 	sha := r.newSHA()
-	r.commits[sha] = &fakeCommit{sha: sha, message: message, files: tree}
+	r.commits[sha] = &fakeCommit{sha: sha, parent: expectedParent, message: message, files: tree}
 	r.branches[branch] = sha
 	r.pushes = append(r.pushes, branch+":"+sha)
 	return sha, nil
@@ -468,6 +491,54 @@ func TestMirrorBootstrapRefusesNonEmptyMain(t *testing.T) {
 	turns := history(fileSet{"a": "1"})
 	st, gh := freshStore(), newFakeRemote()
 	gh.commits["x"] = &fakeCommit{sha: "x", message: "someone's commit"}
+	gh.branches[BranchMain] = "x"
+
+	_, err := newEngine(turns, st, gh).MirrorSession(context.Background(), "s1")
+	if !errors.Is(err, github.ErrRemoteMoved) || gh.commitTrees != 0 {
+		t.Fatalf("err = %v, commitTrees = %d", err, gh.commitTrees)
+	}
+}
+
+// A first push on an empty repository dies after the placeholder commit and
+// before the real one. The next pass must finish the job on top of the
+// placeholder instead of reading main as someone else's work (diverged).
+func TestMirrorBootstrapResumesOnTopOfThePlaceholder(t *testing.T) {
+	turns := history(fileSet{"README.md": "hi"}, fileSet{"README.md": "hi", "b.txt": "x"})
+	st, gh := freshStore(), newFakeRemote()
+	gh.emptyRepo, gh.dieAfterPlaceholder = true, true
+	e := newEngine(turns, st, gh)
+
+	if _, err := e.MirrorSession(context.Background(), "s1"); err == nil || errors.Is(err, github.ErrRemoteMoved) {
+		t.Fatalf("first pass err = %v, want a transient failure", err)
+	}
+	ph := gh.branches[BranchMain]
+	if ph == "" || !gh.commits[ph].placeholder || len(st.records) != 0 {
+		t.Fatalf("after the failure main=%q records=%+v", ph, st.records)
+	}
+
+	res, err := e.MirrorSession(context.Background(), "s1")
+	if err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if res.Pushed != 2 {
+		t.Fatalf("result = %+v", res)
+	}
+	mainSHA := gh.branches[BranchMain]
+	c := gh.commits[mainSHA]
+	if c.parent != ph || c.files["README.md"] != "hi" || trailerOf(c.message) != "local0" {
+		t.Fatalf("initial commit = %+v, want the template on top of the placeholder %s", c, ph)
+	}
+	if gh.branches[BranchWork] == "" || len(st.records) != 2 {
+		t.Fatalf("work=%q records=%+v", gh.branches[BranchWork], st.records)
+	}
+}
+
+// Only the writer's placeholder is resumed over: any other commit on main stays
+// a divergence, even one with the same message.
+func TestMirrorBootstrapDoesNotTreatAForeignCommitAsThePlaceholder(t *testing.T) {
+	turns := history(fileSet{"a": "1"})
+	st, gh := freshStore(), newFakeRemote()
+	gh.commits["x"] = &fakeCommit{sha: "x", message: "Initialize repository", files: map[string]string{"README.md": "mine"}}
 	gh.branches[BranchMain] = "x"
 
 	_, err := newEngine(turns, st, gh).MirrorSession(context.Background(), "s1")

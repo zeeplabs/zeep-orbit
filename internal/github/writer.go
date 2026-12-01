@@ -510,19 +510,83 @@ func (c *Client) createRef(ctx context.Context, owner, repo, branch, sha string)
 // refPathRaw is "heads/<branch>" unescaped, for JSON bodies.
 func refPathRaw(branch string) string { return "heads/" + branch }
 
+// The placeholder commit CommitTree makes on an empty repository (the Git Data
+// API refuses blobs there). IsInitPlaceholder recognizes it by all three marks.
+const (
+	InitPlaceholderMessage = "Initialize repository"
+	InitPlaceholderPath    = ".orbit-init"
+)
+
+// IsInitPlaceholder reports whether commit is the placeholder CommitTree made
+// on an empty repository: the message is InitPlaceholderMessage, the commit has
+// no parent and its tree holds exactly one file, InitPlaceholderPath. All three
+// must hold, so a commit somebody else made is never mistaken for it. The sync
+// engine uses it to resume a first push that died between the placeholder and
+// the real commit.
+func (c *Client) IsInitPlaceholder(ctx context.Context, owner, repo, commit string) (bool, error) {
+	if err := validRepoRef(owner, repo, ""); err != nil {
+		return false, err
+	}
+	if !shaPattern.MatchString(commit) {
+		return false, errors.New("github: commit must be a 40-character sha")
+	}
+	resp, body, err := c.doAuthenticated(ctx, http.MethodGet, gitAPI(owner, repo, "commits/"+url.PathEscape(commit)), nil)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("github: read commit: %w", apiStatusError(resp, body))
+	}
+	var parsedCommit struct {
+		Message string            `json:"message"`
+		Parents []json.RawMessage `json:"parents"`
+		Tree    struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := json.Unmarshal(body, &parsedCommit); err != nil || parsedCommit.Tree.SHA == "" {
+		return false, errors.New("github: read commit: unexpected response")
+	}
+	if strings.TrimSpace(parsedCommit.Message) != InitPlaceholderMessage || len(parsedCommit.Parents) != 0 {
+		return false, nil
+	}
+
+	resp2, body2, err := c.doAuthenticated(ctx, http.MethodGet, gitAPI(owner, repo, "trees/"+url.PathEscape(parsedCommit.Tree.SHA)), nil)
+	if err != nil {
+		return false, err
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("github: read tree: %w", apiStatusError(resp2, body2))
+	}
+	var parsedTree struct {
+		Tree []struct {
+			Path string `json:"path"`
+			Type string `json:"type"`
+		} `json:"tree"`
+		Truncated bool `json:"truncated"`
+	}
+	if err := json.Unmarshal(body2, &parsedTree); err != nil {
+		return false, errors.New("github: read tree: unexpected response")
+	}
+	return !parsedTree.Truncated && len(parsedTree.Tree) == 1 &&
+		parsedTree.Tree[0].Path == InitPlaceholderPath && parsedTree.Tree[0].Type == "blob", nil
+}
+
 // bootstrapEmptyRepo creates the first commit of an empty repository through
 // the Contents API (the only write GitHub accepts on a repository without
 // commits) and returns its sha.
 func (c *Client) bootstrapEmptyRepo(ctx context.Context, owner, repo, branch string) (string, error) {
 	reqBody, err := json.Marshal(map[string]string{
-		"message": "Initialize repository",
+		"message": InitPlaceholderMessage,
 		"content": base64.StdEncoding.EncodeToString([]byte("initialized\n")),
 		"branch":  branch,
 	})
 	if err != nil {
 		return "", fmt.Errorf("github: marshal bootstrap request body: %w", err)
 	}
-	endpoint := fmt.Sprintf("%s/repos/%s/%s/contents/.orbit-init", githubAPIBaseURL, url.PathEscape(owner), url.PathEscape(repo))
+	endpoint := fmt.Sprintf("%s/repos/%s/%s/contents/%s", githubAPIBaseURL, url.PathEscape(owner), url.PathEscape(repo), InitPlaceholderPath)
 	resp, body, err := c.doAuthenticated(ctx, http.MethodPut, endpoint, reqBody)
 	if err != nil {
 		return "", err

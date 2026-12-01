@@ -90,6 +90,11 @@ type RemoteCommit struct {
 	Exists  bool
 	SHA     string
 	Message string
+	// Placeholder: the commit is the "Initialize repository" commit the writer
+	// makes on an empty repository (no parent, one file, .orbit-init). Only the
+	// real writer sets it, and only when the message matches; a first push that
+	// died between that commit and the real one is resumed on top of it.
+	Placeholder bool
 }
 
 // Writer is the part of the GitHub client the engine uses. BranchHead is not in
@@ -219,6 +224,15 @@ func (e *Engine) bootstrap(ctx context.Context, repo Repo, t Tip, tree []github.
 		}
 	case trailerOf(mainHead.Message) == t.SHA:
 		sha, recovered = mainHead.SHA, true
+	case mainHead.Placeholder:
+		// A first push that died after the placeholder commit and before the
+		// real one: build the template commit on top of the placeholder. The
+		// writer checks the head is the expected parent and never forces.
+		sha, err = e.gh.CommitTree(ctx, repo.Owner, repo.Name, BranchMain, files,
+			withTrailer(commitMessage(t), t.SHA), mainHead.SHA)
+		if err != nil {
+			return "", fmt.Errorf("githubsync: initial commit of %s over the placeholder: %w", BranchMain, err)
+		}
 	default:
 		return "", fmt.Errorf("githubsync: %s already has commits: %w", BranchMain, github.ErrRemoteMoved)
 	}
