@@ -3204,6 +3204,69 @@ export function useBuilderRepoName(
   })
 }
 
+/**
+ * `reason` of a refusal from the repository actions (ApiError.reason): the 409s of
+ * POST /builder/sessions/{id}/repo and .../repo/sync, and the 502 of a GitHub failure, which
+ * carries the repository's own reason codes (github_unavailable, rate_limited, permission, ...).
+ */
+export type BuilderRepoActionReason =
+  | 'repo_exists'
+  | 'already_published'
+  | 'sync_off'
+  | 'github_not_configured'
+  | 'not_organization'
+  | 'sync_in_progress'
+  | 'repo_name_taken'
+  | 'no_repository'
+  | 'repo_not_created'
+  | 'diverged'
+  | 'github_unavailable'
+  | 'rate_limited'
+  | 'permission'
+  | 'repo_not_found'
+  | 'tree_too_large'
+  | 'remote_moved'
+  | 'internal_error'
+
+/**
+ * Creates the GitHub repository of a project that has none, or replaces a failed creation. The
+ * server picks the name from the project title (an explicit name is accepted but the UI does not
+ * ask for one here). 201 with the repository view; 409/502 arrive as ApiError.reason
+ * (BuilderRepoActionReason). The session is refreshed on error too: a 409 means another tab or
+ * the runner already changed the repository.
+ */
+export function useCreateBuilderRepo(sessionId: string): UseMutationResult<BuilderRepo, Error, void> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => apiFetch<BuilderRepo>(`${builderSessionPath(sessionId)}/repo`, jsonRequest('POST')),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: builderKeys.session(sessionId) })
+      qc.invalidateQueries({ queryKey: builderKeys.sessions() })
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}
+
+/**
+ * Asks for a sync of a project whose last sync failed. 202 with the repository view: the work is
+ * done by the runner, so the state is refreshed rather than waited on. A diverged repository is
+ * refused (409 'diverged') and nothing is written.
+ */
+export function useRetryBuilderRepoSync(sessionId: string): UseMutationResult<BuilderRepo, Error, void> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => apiFetch<BuilderRepo>(`${builderSessionPath(sessionId)}/repo/sync`, jsonRequest('POST')),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: builderKeys.session(sessionId) })
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}
+
 // Superadmin-only routes (403 for anyone else): pass { enabled: false } to skip the request.
 export interface BuilderAdminQueryOptions {
   enabled?: boolean

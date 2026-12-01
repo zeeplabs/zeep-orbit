@@ -3,12 +3,20 @@ import { Link } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@/components/ui/icon'
 import { StatusPill, type StatusTone } from '@/components/patterns/StatusPill'
-import { useBuilderGitHubStatus, type BuilderRepo, type BuilderRepoState } from '@/lib/api'
+import { toast } from 'sonner'
+import {
+  ApiError,
+  useBuilderGitHubStatus,
+  useCreateBuilderRepo,
+  useRetryBuilderRepoSync,
+  type BuilderRepo,
+  type BuilderRepoState,
+} from '@/lib/api'
 import { formatDateTime } from '@/lib/format'
 import { knownCode, safeHttpsUrl } from './builderModel'
 
 // ai-builder-github-sync T24 (GHS-07, GHS-10, GHS-11, GHS-13): where the project's GitHub copy is
-// and in what state. The repository actions (retry, create) arrive with the routes of T15.
+// and in what state, and the two actions that change it: create the repository, retry a failed sync.
 
 const STATE_TONE: Record<BuilderRepoState, StatusTone> = {
   synced: 'success',
@@ -27,6 +35,20 @@ const REPO_REASONS = [
   'tree_too_large',
   'remote_moved',
   'repo_name_taken',
+  'internal_error',
+] as const
+
+/** Refusals of the repository actions that have their own message (the rest use REPO_REASONS). */
+const ACTION_REASONS = [
+  'repo_exists',
+  'already_published',
+  'sync_off',
+  'github_not_configured',
+  'not_organization',
+  'sync_in_progress',
+  'no_repository',
+  'repo_not_created',
+  'diverged',
 ] as const
 
 /** Where the integration settings live; the page is superadmin only, others are told to ask. */
@@ -50,6 +72,79 @@ function writeDismissed(): void {
   } catch {
     // The notice is just dismissed for this render.
   }
+}
+
+/** Localized text for a refusal of a repository action; unknown codes and non-API errors get a generic one. */
+function actionErrorKey(error: unknown): string {
+  const reason = error instanceof ApiError ? error.reason : undefined
+  const own = knownCode(reason, ACTION_REASONS, '')
+  if (own) return `builder.page.repo.action.reason.${own}`
+  const repoReason = knownCode(reason, REPO_REASONS, '')
+  if (repoReason) return `builder.page.repo.reason.${repoReason}`
+  return 'builder.page.repo.action.reason.unknown'
+}
+
+interface RepoActionsProps {
+  sessionId: string
+  repo: BuilderRepo | null
+  archived: boolean
+  /** The project was already published (by the previous flow): it keeps its own repository. */
+  published: boolean
+}
+
+/**
+ * The two repository actions of the header (GHS-11, GHS-13). Create repository: a project with no
+ * repository, or one whose creation failed, while GitHub is ready. Retry sync: a repository that
+ * exists on GitHub and whose sync failed. Never offered for a diverged repository (the user must
+ * reconcile it on GitHub; nothing is forced), an archived project or while the status is unknown.
+ */
+export function RepoActions({ sessionId, repo, archived, published }: RepoActionsProps) {
+  const { t } = useTranslation()
+  const status = useBuilderGitHubStatus()
+  const create = useCreateBuilderRepo(sessionId)
+  const retry = useRetryBuilderRepoSync(sessionId)
+
+  if (archived) return null
+
+  const noRepository = !repo || (repo.state === 'failed' && repo.html_url === '')
+  const canCreate = noRepository && !published && status.data?.eligible === true
+  const canRetry = repo?.state === 'failed' && repo.html_url !== ''
+  if (!canCreate && !canRetry) return null
+
+  const busy = create.isPending || retry.isPending
+  const failure = canCreate ? create.error : retry.error
+
+  const onClick = () => {
+    if (canCreate) {
+      create.mutate(undefined, { onSuccess: () => toast.success(t('builder.page.repo.action.created')) })
+    } else {
+      retry.mutate(undefined, { onSuccess: () => toast.success(t('builder.page.repo.action.retryQueued')) })
+    }
+  }
+
+  let label = canCreate ? 'builder.page.repo.action.create' : 'builder.page.repo.action.retry'
+  if (busy) label = canCreate ? 'builder.page.repo.action.creating' : 'builder.page.repo.action.retrying'
+
+  return (
+    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1" data-testid="repo-actions">
+      <button
+        type="button"
+        onClick={onClick}
+        disabled={busy}
+        aria-busy={busy}
+        className="inline-flex items-center gap-1 underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:no-underline disabled:opacity-50"
+        style={{ color: 'var(--primary-text)' }}
+      >
+        <Icon name={canCreate ? 'add' : 'refresh'} size={14} />
+        {t(label)}
+      </button>
+      {failure && (
+        <span role="alert" className="text-[12px]" style={{ color: 'var(--danger-text)' }}>
+          {t(actionErrorKey(failure))}
+        </span>
+      )}
+    </span>
+  )
 }
 
 /** owner/name linked to the repository, with the sync state and the last sync time. */

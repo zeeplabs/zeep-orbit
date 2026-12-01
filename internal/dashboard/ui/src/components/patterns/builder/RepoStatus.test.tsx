@@ -2,7 +2,7 @@ import { describe, test, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
-import type { BuilderGitHubStatus, BuilderRepo } from '@/lib/api'
+import { ApiError, type BuilderGitHubStatus, type BuilderRepo } from '@/lib/api'
 
 // Repository chip and notices (ai-builder-github-sync GHS-07, GHS-10, GHS-11). The status hook
 // answers a fixed value; what is under test is what each state and reason says, for whom, and
@@ -15,13 +15,19 @@ const okStatus: BuilderGitHubStatus = {
   can_configure: true,
 }
 let status: { data: BuilderGitHubStatus | undefined }
+const createMutate = vi.fn()
+const retryMutate = vi.fn()
+let createState: { isPending: boolean; error: Error | null }
+let retryState: { isPending: boolean; error: Error | null }
 
 vi.mock('@/lib/api', async (orig) => ({
   ...(await orig<typeof import('@/lib/api')>()),
   useBuilderGitHubStatus: () => status,
+  useCreateBuilderRepo: () => ({ mutate: createMutate, ...createState }),
+  useRetryBuilderRepoSync: () => ({ mutate: retryMutate, ...retryState }),
 }))
 
-import { RepoChip, RepoNotices } from './RepoStatus'
+import { RepoActions, RepoChip, RepoNotices } from './RepoStatus'
 
 const repo = (over: Partial<BuilderRepo> = {}): BuilderRepo => ({
   owner: 'acme-org',
@@ -39,6 +45,10 @@ const wrap = (ui: React.ReactElement) => render(<MemoryRouter>{ui}</MemoryRouter
 
 beforeEach(() => {
   status = { data: okStatus }
+  createState = { isPending: false, error: null }
+  retryState = { isPending: false, error: null }
+  createMutate.mockReset()
+  retryMutate.mockReset()
   window.sessionStorage.clear()
 })
 
@@ -92,6 +102,7 @@ describe('RepoNotices: failed and diverged', () => {
     ['tree_too_large', /larger than the limits/],
     ['remote_moved', /changed on GitHub outside Orbit/],
     ['repo_name_taken', /already exists in the organization/],
+    ['internal_error', /internal error stopped the copy/],
     ['a_code_from_a_newer_server', /Something went wrong while syncing/],
   ])('failed with %s says what happened and that the project is safe', (reason, text) => {
     wrap(<RepoNotices repo={repo({ state: 'failed', reason })} archived={false} />)
@@ -175,5 +186,109 @@ describe('RepoNotices: saved in Orbit only', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Dismiss this notice' }))
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
     spy.mockRestore()
+  })
+})
+
+describe('RepoActions', () => {
+  const actions = (over: Partial<React.ComponentProps<typeof RepoActions>> = {}) =>
+    wrap(<RepoActions sessionId="s1" repo={null} archived={false} published={false} {...over} />)
+
+  test('a project with no repository gets Create repository, which calls the mutation once', async () => {
+    actions()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Create GitHub repository' }))
+    expect(createMutate).toHaveBeenCalledOnce()
+    expect(retryMutate).not.toHaveBeenCalled()
+  })
+
+  test('a creation that failed (no url) offers Create again, not Retry', () => {
+    actions({ repo: repo({ state: 'failed', html_url: '' }) })
+    expect(screen.getByRole('button', { name: 'Create GitHub repository' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Retry sync' })).not.toBeInTheDocument()
+  })
+
+  test('a failed sync of an existing repository gets Retry sync, which calls the mutation once', async () => {
+    actions({ repo: repo({ state: 'failed', reason: 'github_unavailable' }) })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Retry sync' }))
+    expect(retryMutate).toHaveBeenCalledOnce()
+    expect(createMutate).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Create GitHub repository' })).not.toBeInTheDocument()
+  })
+
+  test.each(['synced', 'pending', 'off', 'diverged'] as const)('no button for a %s repository', (state) => {
+    const { container } = actions({ repo: repo({ state }) })
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  test('no button for an archived project', () => {
+    const { container } = actions({ archived: true })
+    expect(container).toBeEmptyDOMElement()
+  })
+
+  test('no Create button while the status is unknown, when GitHub is not ready, or after a publish', () => {
+    status = { data: undefined }
+    const unknown = actions()
+    expect(unknown.container).toBeEmptyDOMElement()
+    unknown.unmount()
+
+    status = { data: { ...okStatus, eligible: false, reason: 'github_not_configured', org: '' } }
+    const notReady = actions()
+    expect(notReady.container).toBeEmptyDOMElement()
+    notReady.unmount()
+
+    status = { data: okStatus }
+    const published = actions({ published: true })
+    expect(published.container).toBeEmptyDOMElement()
+  })
+
+  test('while the create runs the button is disabled and busy', () => {
+    createState = { isPending: true, error: null }
+    actions()
+    const button = screen.getByRole('button', { name: 'Creating repository…' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('aria-busy', 'true')
+  })
+
+  test('while the retry runs the button is disabled and busy', () => {
+    retryState = { isPending: true, error: null }
+    actions({ repo: repo({ state: 'failed' }) })
+    const button = screen.getByRole('button', { name: 'Retrying…' })
+    expect(button).toBeDisabled()
+    expect(button).toHaveAttribute('aria-busy', 'true')
+  })
+
+  test.each([
+    ['repo_exists', /already has a repository/],
+    ['already_published', /published before the GitHub sync existed/],
+    ['sync_off', /An administrator has to turn it on/],
+    ['github_not_configured', /An administrator has to connect it/],
+    ['not_organization', /isn't installed on an organization/],
+    ['sync_in_progress', /being synced right now/],
+    ['github_unavailable', /couldn't be reached after several attempts/],
+    ['a_code_from_a_newer_server', /That didn't work/],
+  ])('a refused create with reason %s says so in a localized alert', (reason, text) => {
+    createState = { isPending: false, error: new ApiError('raw english text', 409, reason) }
+    actions()
+    expect(screen.getByRole('alert')).toHaveTextContent(text)
+    expect(screen.queryByText('raw english text')).not.toBeInTheDocument()
+  })
+
+  test.each([
+    ['no_repository', /no repository to sync yet/],
+    ['repo_not_created', /never created on GitHub/],
+    ['diverged', /Reconcile it on GitHub first/],
+    ['sync_in_progress', /being synced right now/],
+    ['sync_off', /An administrator has to turn it on/],
+  ])('a refused retry with reason %s says so in a localized alert', (reason, text) => {
+    retryState = { isPending: false, error: new ApiError('raw english text', 409, reason) }
+    actions({ repo: repo({ state: 'failed' }) })
+    expect(screen.getByRole('alert')).toHaveTextContent(text)
+  })
+
+  test('a failure that is not an API error gets the generic message', () => {
+    retryState = { isPending: false, error: new Error('network down') }
+    actions({ repo: repo({ state: 'failed' }) })
+    expect(screen.getByRole('alert')).toHaveTextContent(/That didn't work/)
   })
 })

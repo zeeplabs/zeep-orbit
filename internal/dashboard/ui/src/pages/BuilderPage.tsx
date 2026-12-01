@@ -13,7 +13,7 @@ import { AddBackendDialog } from '@/components/patterns/builder/AddBackendDialog
 import { BackendLink } from '@/components/patterns/builder/BackendLink'
 import { PreviewPanel } from '@/components/patterns/builder/PreviewPanel'
 import { ProjectTitleField } from '@/components/patterns/builder/ProjectTitleField'
-import { RepoChip, RepoNotices } from '@/components/patterns/builder/RepoStatus'
+import { RepoActions, RepoChip, RepoNotices } from '@/components/patterns/builder/RepoStatus'
 import { SessionActions } from '@/components/patterns/builder/SessionActions'
 import { SessionUsageStrip } from '@/components/patterns/builder/UsageSummary'
 import { usePlanAfterAttach } from '@/components/patterns/builder/usePlanAfterAttach'
@@ -202,6 +202,12 @@ export default function BuilderPage() {
               </span>
             )}
             {session.repo && <RepoChip repo={session.repo} />}
+            <RepoActions
+              sessionId={sessionId}
+              repo={session.repo}
+              archived={archived}
+              published={session.frontend_app_id !== null || session.published_sha !== ''}
+            />
           </span>
         }
         actions={
