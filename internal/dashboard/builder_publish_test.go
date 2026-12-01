@@ -40,8 +40,30 @@ type bpubCommit struct {
 }
 
 type bpubRepo struct {
+	// head is the head of main (the only branch the first publish tests know).
 	head    string
 	commits []bpubCommit
+	// branches holds every other branch (orbit/work), by name.
+	branches map[string]string
+}
+
+// branchHead returns the head of a branch ("" when it does not exist).
+func (r *bpubRepo) branchHead(branch string) string {
+	if branch == "main" {
+		return r.head
+	}
+	return r.branches[branch]
+}
+
+func (r *bpubRepo) setBranch(branch, sha string) {
+	if branch == "main" {
+		r.head = sha
+		return
+	}
+	if r.branches == nil {
+		r.branches = map[string]string{}
+	}
+	r.branches[branch] = sha
 }
 
 type bpubGitHub struct {
@@ -229,10 +251,20 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 		return bpubJSON(http.StatusCreated, fmt.Sprintf(`{"commit":{"sha":%q}}`, sha))
 
 	case r.Method == http.MethodGet && strings.HasPrefix(tail, "git/ref/"):
-		if repo.head == "" {
+		head := repo.branchHead(strings.TrimPrefix(tail, "git/ref/heads/"))
+		if head == "" {
 			return bpubJSON(http.StatusNotFound, `{"message":"Not Found"}`)
 		}
-		return bpubJSON(http.StatusOK, fmt.Sprintf(`{"object":{"sha":%q}}`, repo.head))
+		return bpubJSON(http.StatusOK, fmt.Sprintf(`{"object":{"sha":%q}}`, head))
+
+	case r.Method == http.MethodGet && strings.HasPrefix(tail, "git/commits/"):
+		want := strings.TrimPrefix(tail, "git/commits/")
+		for _, c := range repo.commits {
+			if c.sha == want {
+				return bpubJSON(http.StatusOK, fmt.Sprintf(`{"sha":%q,"message":%q,"tree":{"sha":%q}}`, c.sha, c.message, c.tree))
+			}
+		}
+		return bpubJSON(http.StatusNotFound, `{"message":"Not Found"}`)
 
 	case r.Method == http.MethodPost && tail == "git/blobs":
 		if g.failBlobs {
@@ -250,11 +282,33 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 	case r.Method == http.MethodPost && tail == "git/trees":
 		g.nTree++
 		sha := g.hex40("c", g.nTree)
-		var entries []bpubTreeEntry
+		// A base_tree keeps its entries; an entry with a null sha deletes one.
+		byPath := map[string]string{}
+		var order []string
+		if base, _ := body["base_tree"].(string); base != "" {
+			for _, e := range g.trees[base] {
+				byPath[e.path] = e.blob
+				order = append(order, e.path)
+			}
+		}
 		list, _ := body["tree"].([]any)
 		for _, it := range list {
 			m, _ := it.(map[string]any)
-			entries = append(entries, bpubTreeEntry{path: fmt.Sprint(m["path"]), blob: fmt.Sprint(m["sha"])})
+			path := fmt.Sprint(m["path"])
+			if _, seen := byPath[path]; !seen {
+				order = append(order, path)
+			}
+			if m["sha"] == nil {
+				delete(byPath, path)
+				continue
+			}
+			byPath[path] = fmt.Sprint(m["sha"])
+		}
+		var entries []bpubTreeEntry
+		for _, path := range order {
+			if blob, ok := byPath[path]; ok {
+				entries = append(entries, bpubTreeEntry{path: path, blob: blob})
+			}
 		}
 		g.trees[sha] = entries
 		return bpubJSON(http.StatusCreated, fmt.Sprintf(`{"sha":%q}`, sha))
@@ -274,14 +328,15 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 		return bpubJSON(http.StatusCreated, fmt.Sprintf(`{"sha":%q}`, sha))
 
 	case r.Method == http.MethodPost && tail == "git/refs":
-		if repo.head != "" && !g.emptyRepo {
+		branch := strings.TrimPrefix(fmt.Sprint(body["ref"]), "refs/heads/")
+		if repo.branchHead(branch) != "" && !(g.emptyRepo && branch == "main") {
 			return bpubJSON(http.StatusUnprocessableEntity, `{"message":"Reference already exists"}`)
 		}
-		repo.head = fmt.Sprint(body["sha"])
+		repo.setBranch(branch, fmt.Sprint(body["sha"]))
 		return bpubJSON(http.StatusCreated, `{}`)
 
 	case r.Method == http.MethodPatch && strings.HasPrefix(tail, "git/refs/"):
-		repo.head = fmt.Sprint(body["sha"])
+		repo.setBranch(strings.TrimPrefix(tail, "git/refs/heads/"), fmt.Sprint(body["sha"]))
 		return bpubJSON(http.StatusOK, `{}`)
 	}
 	return bpubJSON(http.StatusNotFound, `{"message":"unexpected request"}`)
@@ -334,6 +389,8 @@ type bpubRender struct {
 	created  []deploy.CreateServiceParams
 	createEr error
 	factEr   error
+	// onCreate runs when a service is created, before the answer.
+	onCreate func()
 }
 
 func (r *bpubRender) factory() DeployProviderFactory {
@@ -346,6 +403,9 @@ func (r *bpubRender) factory() DeployProviderFactory {
 }
 
 func (r *bpubRender) CreateService(_ context.Context, p deploy.CreateServiceParams) (deploy.ServiceInfo, error) {
+	if r.onCreate != nil {
+		r.onCreate()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.created = append(r.created, p)
@@ -370,6 +430,9 @@ type bpubSandbox struct {
 	mu         sync.Mutex
 	archiveErr error
 	archives   int
+	// bySHA, when it has the commit, is the tree Archive returns for it (the
+	// plain fake returns the session's current files for every sha).
+	bySHA map[string]map[string]string
 }
 
 func (s *bpubSandbox) archiveCalls() int {
@@ -386,7 +449,31 @@ func (s *bpubSandbox) Archive(ctx context.Context, id, sha string) (io.ReadClose
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	files, ok := s.bySHA[sha]
+	s.mu.Unlock()
+	if ok {
+		return bpubArchiveOf(files, sha), nil
+	}
 	return s.bhFakeSandbox.Archive(ctx, id, sha)
+}
+
+// bpubArchiveOf is a `git archive`-shaped tar of files at sha.
+func bpubArchiveOf(files map[string]string, sha string) io.ReadCloser {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": sha}})
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		_ = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: n, Mode: 0o644, Size: int64(len(files[n]))})
+		_, _ = tw.Write([]byte(files[n]))
+	}
+	_ = tw.Close()
+	return io.NopCloser(&buf)
 }
 
 // ---- environment ----

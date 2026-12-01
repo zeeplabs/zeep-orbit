@@ -187,6 +187,31 @@ func (h *BuilderHandler) Publish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	republish := app != nil
+
+	// A project with a repository record publishes from it (T17/T18, see
+	// builder_publish_repo.go). One without a record and without an app was
+	// never published; a project with an app and no record was published by the
+	// previous flow and keeps it (GHS-20).
+	syncStore := githubsync.NewPGStore(h.pool)
+	repoRow, err := loadRepoRow(ctx, syncStore, sess.ID)
+	if err != nil {
+		h.serverError(w, r, err)
+		return
+	}
+	if repoRow == nil && !republish {
+		// With the sync on and GitHub ready, the project should have a
+		// repository and publish does not create it: the user does (T15). With
+		// the sync off, the previous flow creates the repository at first publish.
+		mode, merr := h.githubSyncMode(ctx)
+		if merr != nil {
+			h.serverError(w, r, merr)
+			return
+		}
+		if mode == builderGitHubSyncAuto && ghCfg.OrgLogin != "" {
+			h.writePublishConflict(w, PublishReasonNoRepository, "this project has no repository: create it first, or download the project as a ZIP")
+			return
+		}
+	}
 	var tpl *GitHubTemplate
 	if republish {
 		role, rerr := ResolveAppRole(ctx, h.pool, user, AppRef{FrontendAppID: app.ID})
@@ -221,21 +246,18 @@ func (h *BuilderHandler) Publish(w http.ResponseWriter, r *http.Request) {
 	// One publish per session at a time (a second tab, a double click): a
 	// transaction-scoped advisory lock, held for the whole publish, costs no
 	// row lock on the session.
-	lockTx, err := h.pool.Begin(ctx)
+	// The lock is the project's repository lock, shared with the sync runner and
+	// the repository routes, so none of them writes to the repository meanwhile.
+	lock, err := syncStore.TryLock(ctx, sess.ID)
+	if errors.Is(err, githubsync.ErrLocked) {
+		h.writePublishConflict(w, PublishReasonInProgress, "a publish of this project is already running")
+		return
+	}
 	if err != nil {
 		h.serverError(w, r, err)
 		return
 	}
-	defer lockTx.Rollback(ctx) //nolint:errcheck
-	var locked bool
-	if err := lockTx.QueryRow(ctx, `SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))`, "builder-publish:"+sess.ID).Scan(&locked); err != nil {
-		h.serverError(w, r, err)
-		return
-	}
-	if !locked {
-		h.writePublishConflict(w, PublishReasonInProgress, "a publish of this project is already running")
-		return
-	}
+	defer lock.Release()
 
 	// The session was loaded before the lock: a publish that finished while this
 	// request waited has linked the app or moved the published commit. Decide
@@ -250,6 +272,22 @@ func (h *BuilderHandler) Publish(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sess = fresh
+
+	// The repository record may have appeared or vanished while this request
+	// waited (a repository created from the route, a failed creation removed).
+	freshRow, err := loadRepoRow(ctx, syncStore, sess.ID)
+	if err != nil {
+		h.serverError(w, r, err)
+		return
+	}
+	if (freshRow == nil) != (repoRow == nil) {
+		h.writePublishConflict(w, PublishReasonInProgress, "the project changed while this publish was waiting: reload and try again")
+		return
+	}
+	if freshRow != nil {
+		h.publishFromRepo(ctx, w, r, user, sess, app, *freshRow, client, tpl, req.Subdomain)
+		return
+	}
 
 	// ---- the tree: read before any side effect, so a builder failure is clean ----
 	files, err := h.readTreeAt(ctx, sess.ID, "")
