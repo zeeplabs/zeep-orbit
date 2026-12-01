@@ -173,7 +173,7 @@ func (h *BuilderHandler) writeRepoNameGitHubError(w http.ResponseWriter, r *http
 // github_not_configured or not_organization, as publish reports it) and a
 // GitHub failure a 502 with a fixed reason. Exactly one of title and name.
 func (h *BuilderHandler) RepoName(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireUser(w, r); !ok {
+	if _, ok := h.requireBuilder(w, r); !ok {
 		return
 	}
 	q := r.URL.Query()

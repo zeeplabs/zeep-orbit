@@ -514,7 +514,7 @@ func (h *BuilderHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	// Last step and non-fatal (GHS-01..03): the session is already usable, so
 	// a repository problem is a failed builder_repos row, never a failed create.
 	view := newBuilderSessionView(created)
-	view.Repo = h.createSessionRepo(r.Context(), created.ID, created.Title, repoName)
+	view.Repo = h.createSessionRepo(context.WithoutCancel(r.Context()), created.ID, created.Title, repoName)
 	writeJSON(w, http.StatusCreated, view)
 
 	h.audit(r.Context(), user, "builder.session.create", created.ID, created.Title,
