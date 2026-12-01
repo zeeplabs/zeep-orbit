@@ -216,7 +216,16 @@ describe('RepoActions', () => {
     expect(screen.queryByRole('button', { name: 'Create GitHub repository' })).not.toBeInTheDocument()
   })
 
-  test.each(['synced', 'pending', 'off', 'diverged'] as const)('no button for a %s repository', (state) => {
+  test('a diverged repository gets Check and resume sync, which calls the retry mutation once', async () => {
+    actions({ repo: repo({ state: 'diverged', reason: 'remote_moved' }) })
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: 'Check and resume sync' }))
+    expect(retryMutate).toHaveBeenCalledOnce()
+    expect(createMutate).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: 'Retry sync' })).not.toBeInTheDocument()
+  })
+
+  test.each(['synced', 'pending', 'off'] as const)('no button for a %s repository', (state) => {
     const { container } = actions({ repo: repo({ state }) })
     expect(container).toBeEmptyDOMElement()
   })
@@ -283,6 +292,18 @@ describe('RepoActions', () => {
   ])('a refused retry with reason %s says so in a localized alert', (reason, text) => {
     retryState = { isPending: false, error: new ApiError('raw english text', 409, reason) }
     actions({ repo: repo({ state: 'failed' }) })
+    expect(screen.getByRole('alert')).toHaveTextContent(text)
+  })
+
+  // The diverged retry reads GitHub, so it can answer 502 with a fixed repository reason.
+  test.each([
+    ['github_unavailable', /couldn't be reached after several attempts/],
+    ['rate_limited', /limiting requests/],
+    ['permission', /doesn't have permission/],
+    ['diverged', /Reconcile it on GitHub first/],
+  ])('a diverged retry refused with %s says so in a localized alert', (reason, text) => {
+    retryState = { isPending: false, error: new ApiError('raw english text', 502, reason) }
+    actions({ repo: repo({ state: 'diverged' }) })
     expect(screen.getByRole('alert')).toHaveTextContent(text)
   })
 

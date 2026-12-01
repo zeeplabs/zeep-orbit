@@ -95,8 +95,9 @@ interface RepoActionsProps {
 /**
  * The two repository actions of the header (GHS-11, GHS-13). Create repository: a project with no
  * repository, or one whose creation failed, while GitHub is ready. Retry sync: a repository that
- * exists on GitHub and whose sync failed. Never offered for a diverged repository (the user must
- * reconcile it on GitHub; nothing is forced), an archived project or while the status is unknown.
+ * exists on GitHub and whose sync failed, or that is diverged: there the server only reads GitHub and
+ * resumes the sync if the user put `orbit/work` back where Orbit left it, otherwise it answers
+ * `diverged` and nothing is written. Never offered for an archived project or while the status is unknown.
  */
 export function RepoActions({ sessionId, repo, archived, published }: RepoActionsProps) {
   const { t } = useTranslation()
@@ -108,7 +109,8 @@ export function RepoActions({ sessionId, repo, archived, published }: RepoAction
 
   const noRepository = !repo || (repo.state === 'failed' && repo.html_url === '')
   const canCreate = noRepository && !published && status.data?.eligible === true
-  const canRetry = repo?.state === 'failed' && repo.html_url !== ''
+  const diverged = repo?.state === 'diverged'
+  const canRetry = (repo?.state === 'failed' || diverged) && repo.html_url !== ''
   if (!canCreate && !canRetry) return null
 
   const busy = create.isPending || retry.isPending
@@ -123,6 +125,7 @@ export function RepoActions({ sessionId, repo, archived, published }: RepoAction
   }
 
   let label = canCreate ? 'builder.page.repo.action.create' : 'builder.page.repo.action.retry'
+  if (!canCreate && diverged) label = 'builder.page.repo.action.resume'
   if (busy) label = canCreate ? 'builder.page.repo.action.creating' : 'builder.page.repo.action.retrying'
 
   return (
