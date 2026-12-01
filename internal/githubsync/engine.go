@@ -108,6 +108,13 @@ type MirrorResult struct {
 	Pushed    int // commits created on GitHub
 	Recovered int // turns already on GitHub (trailer found), only recorded
 	Advanced  int // turns with an empty change set, only synced_sha moved
+
+	// TurnSeq is the turn the pass was working on when it ended: the last one
+	// mirrored after a success, the one that failed after an error. HasTurn is
+	// false when the pass reached no turn (nothing to do, or an earlier error),
+	// so TurnSeq 0 (the template) is not confused with "none".
+	TurnSeq int
+	HasTurn bool
 }
 
 // Engine mirrors sessions. It is safe for concurrent use: it has no state.
@@ -169,6 +176,7 @@ func (e *Engine) MirrorSession(ctx context.Context, sessionID string) (MirrorRes
 			return res, err
 		}
 		t := tips[i]
+		res.TurnSeq, res.HasTurn = t.Seq, true
 		next, err := e.trees.ReadTree(ctx, sessionID, t.SHA)
 		if err != nil {
 			return res, fmt.Errorf("githubsync: read tree %s: %w", t.SHA, err)
