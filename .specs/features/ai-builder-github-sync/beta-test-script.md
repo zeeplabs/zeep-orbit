@@ -54,9 +54,13 @@ Só faça se puder suspender a instalação do App sem atrapalhar outros projeto
 1. No GitHub, faça um commit manual em `orbit/work`.
 2. Rode um turno. **Esperado:** estado `diverged`; o commit manual continua lá; **nada é sobrescrito**; aviso no cabeçalho.
 3. Tente publicar. **Esperado:** recusa com mensagem de repositório alterado fora do Orbit (`sync_diverged`).
+4. **O aviso nomeia o commit** em que o Orbit deixou `orbit/work`. Com o commit manual ainda lá, use **Check and resume sync** (ou "Verificar e retomar sincronização"). **Esperado:** continua `diverged`, mensagem `diverged` (reconcilie no GitHub), nada escrito no GitHub.
+5. No GitHub, volte `orbit/work` para o commit nomeado (por exemplo, reset da branch para esse commit; faça isso só num repositório de teste). Use **Check and resume sync** de novo. **Esperado:** o repositório volta a `pending` e depois `synced`; o próximo turno é espelhado.
+6. Se aparecer **Create a new repository** em vez do resume (divergência no primeiro push, sem commit registrado): crie, confira o nome sugerido, e anote que o repositório antigo continua no GitHub sem alteração.
+7. (Opcional, afeta só um repositório de teste) Apague o repositório no GitHub de um projeto `diverged` e use o resume. **Esperado:** erro de repositório não encontrado (502 `repo_not_found`), não "diverged". Num projeto `synced`, apague e tente publicar: **esperado** erro do GitHub (502), não "repositório alterado fora do Orbit".
 
 ## 7. Mensagens do Publish
-Provoque, quando possível, e anote a mensagem exibida: `sync_pending` (publicar logo após um turno, com o repositório atrasado), `sync_failed` (após o passo 5), `sync_off` (desligue o sync num projeto que já tem repositório e tente publicar), `no_repository` (com o sync em `auto`, um projeto sem repositório e nunca publicado). Para os dois últimos não há botão de criar repositório nem de retry na UI: use as rotas `POST /dashboard/api/builder/sessions/{id}/repo` e `.../repo/sync` (precisa de sessão autenticada).
+Provoque, quando possível, e anote a mensagem exibida: `sync_pending` (publicar logo após um turno, com o repositório atrasado), `sync_failed` (após o passo 5), `sync_off` (desligue o sync num projeto que já tem repositório e tente publicar), `no_repository` (com o sync em `auto`, um projeto sem repositório e nunca publicado). Para `no_repository` e `sync_failed` a UI tem os botões **Create GitHub repository** (abre o nome do repositório; com o nome sugerido já ocupado, teste digitar outro e ver o aviso de nome em uso) e **Retry sync** no cabeçalho do projeto; as rotas `POST /dashboard/api/builder/sessions/{id}/repo` e `.../repo/sync` (sessão autenticada) servem para conferir as respostas (`201`, `202`, `409`, `502`).
 
 ## 8. GitHub desconectado
 Desconfigure o GitHub (ou use um ambiente sem ele). **Esperado:** aviso com link adequado ao papel do usuário e Publish desabilitado.
@@ -78,6 +82,8 @@ Para cada passo: **passou / falhou / não verificado**, com o motivo. Se algo sa
 
 ## Ainda sem verificação
 - Limite de escrita do GitHub sob uso real.
+- Resposta real do GitHub (422 ou outra) quando uma regra de proteção de branch rejeita a atualização de `main` ou `orbit/work`: o Orbit a trata como "alterado fora do Orbit".
+- Contagem de `builder_github_write_requests_total`: ela inclui todo write do cliente GitHub (inclusive app de frontend e chave de deploy), então compare a diferença antes e depois de um turno.
 - Branch padrão de repositório novo e vazio.
 - `main` com commits feitos fora do Orbit antes do primeiro Publish.
 - Acesso de administrador (não dono) às rotas do repositório e ao republish.
