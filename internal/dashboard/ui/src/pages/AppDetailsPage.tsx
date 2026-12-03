@@ -809,6 +809,16 @@ function ApiTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]> }
             <Icon name="content_copy" size={15} />
           </Button>
         </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 flex-1 text-[12px] text-[var(--text-secondary)]">{t("appDetails.apiDocsHint")}</p>
+          <Button asChild variant="outline" size="sm" className="shrink-0 gap-1.5">
+            <a href={`/docs/${app.name}`} target="_blank" rel="noopener noreferrer">
+              <Icon name="description" size={15} />
+              {t("appDetails.apiDocsButton")}
+              <Icon name="open_in_new" size={14} />
+            </a>
+          </Button>
+        </div>
       </Panel>
 
       <Panel title={t("appDetails.apiSectionTitle")}>

@@ -194,12 +194,15 @@ function CreateWithAIButton({
   );
 }
 
+// Cards share the row: tracks grow (1fr) so the row is always filled, and the column count follows
+// the width. A fixed 280-340px track left an empty band at the right at most widths.
+const appsGridCls = "grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4";
+
 // --- Backend App Card ---
 
 interface AppCardProps {
   app: AppDef;
   currentUserId?: string;
-  onEdit: (app: AppDef) => void;
   onDelete: (app: AppDef) => void;
   onUsers: (app: AppDef) => void;
 }
@@ -208,7 +211,7 @@ interface AppCardProps {
 const cardFooterBtn =
   "flex h-9 items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-strong)] bg-transparent text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--primary)] hover:text-[var(--text-primary)]";
 
-function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps) {
+export function AppCard({ app, currentUserId, onDelete, onUsers }: AppCardProps) {
   const { t } = useTranslation();
   const initial = app.name.charAt(0).toUpperCase();
   const authOn = app.auth_email_enabled;
@@ -218,7 +221,9 @@ function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps
       : app.owner_name || app.owner_email || t("apps.ownerYou");
 
   return (
-    <div className="flex h-full flex-col gap-3.5 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-5 transition-colors hover:border-[var(--border-strong)]">
+    // The whole card opens the app: the title is the link and stretches over the card (after:inset-0),
+    // so one real link serves mouse, keyboard and screen readers. The footer buttons sit above it.
+    <div className="relative flex h-full flex-col gap-3.5 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-5 transition-colors hover:border-[var(--primary)]">
       {/* HEADER */}
       <div className="flex items-center gap-3">
         <div
@@ -232,9 +237,14 @@ function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps
             className="truncate text-[14.5px] font-bold text-[var(--text-primary)]"
             style={{ fontFamily: "var(--font-display)" }}
           >
-            {app.name}
+            <Link
+              to={`/apps/${app.id}`}
+              className="outline-none after:absolute after:inset-0 after:rounded-[14px] after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            >
+              {app.name}
+            </Link>
           </h3>
-          <span className="truncate text-xs text-[var(--text-tertiary)]">
+          <span className="block truncate text-xs text-[var(--text-tertiary)]">
             {t("apps.ownedBy", { owner })}
           </span>
         </div>
@@ -259,7 +269,7 @@ function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps
       </div>
 
       {/* FOOTER */}
-      <div className="mt-auto flex items-center gap-1.5 border-t border-[var(--border)] pt-3">
+      <div className="relative z-10 mt-auto flex items-center gap-1.5 border-t border-[var(--border)] pt-3">
         <button type="button" className={cn(cardFooterBtn, "flex-1")} onClick={() => onUsers(app)}>
           <Icon name="group" size={16} />
           {t("apps.users")}
@@ -271,14 +281,6 @@ function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps
         >
           <Icon name="description" size={16} />
           {t("apps.apiDocs")}
-        </button>
-        <button
-          type="button"
-          className={cn(cardFooterBtn, "w-9")}
-          onClick={() => onEdit(app)}
-          title={t("apps.edit")}
-        >
-          <Icon name="edit" size={16} />
         </button>
         <button
           type="button"
@@ -542,7 +544,6 @@ export default function AppsPage() {
   }, []);
 
   // Handlers
-  function handleEdit(app: AppDef) { navigate(`/apps/${app.id}`); }
   function handleUsers(app: AppDef) { navigate(`/apps/${app.id}?tab=users`); }
 
   async function handleConfirmDelete() {
@@ -758,10 +759,10 @@ AFTER CLONE
           {(apps?.length ?? 0) > 0 && (
             <>
               <SectionHeader icon="grid_view" label={t("apps.backendSection")} count={apps?.length ?? 0} />
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,340px))] gap-4">
+              <div className={appsGridCls}>
                 {(apps || []).map((app) => (
                   <AppCard key={app.id} app={app} currentUserId={me?.id}
-                    onEdit={handleEdit} onDelete={setDeleteTarget} onUsers={handleUsers} />
+                    onDelete={setDeleteTarget} onUsers={handleUsers} />
                 ))}
               </div>
             </>
@@ -784,7 +785,7 @@ AFTER CLONE
                   </TooltipProvider>
                 }
               />
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,340px))] gap-4">
+              <div className={appsGridCls}>
                 {frontendApps.map((app) => (
                   <FrontendCard key={app.id} app={app}
                     onSync={openSync}
@@ -815,7 +816,7 @@ AFTER CLONE
               </Link>
             }
           />
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,340px))] gap-4">
+          <div className={appsGridCls}>
             {builderSessions.map((session) => (
               <BuilderSessionCard key={session.id} session={session} />
             ))}
