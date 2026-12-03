@@ -9,6 +9,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.12.0-beta.7] — 2026-12-03
+
+> Pre-release. Published only as `1.12.0-beta.7`; `latest` stays on the previous stable. Install by explicit version.
+
+### Fixed
+
+- **Dashboard sidebar (advanced mode): on a short window the menu scrolls and nothing is cut.** With many menu items, or a short window, the company name under the Orbit logo collapsed to nothing, the footer (changelog, user, version) ran past the bottom of the window and the menu never scrolled. The sidebar's flex children shrank by default and the menu had no overflow. Now only the menu scrolls, with the same thin scrollbar that stays invisible until the pointer is over it (as in the simple-mode sidebar); the logo, company name, update banner, mode switch and footer keep their size, and on a window too short even for those the whole sidebar scrolls. The tablet icon rail gets the same fix. Measured in a real browser at 900, 700, 560 and 420 px tall windows.
+
 ## [1.12.0-beta.6] — 2026-12-03
 
 > Pre-release. Published only as `1.12.0-beta.6`; `latest` stays on the previous stable. Install by explicit version.
