@@ -154,7 +154,8 @@ func TestBuilderRepoCreate_CreatedButNotRecordedIsReportedAndNotDeleted(t *testi
 }
 
 // The diverged retry reads the remote: a deleted repository is not a divergence the user can
-// reconcile, so it is a 502 with its own reason and the row stays diverged.
+// reconcile, so it is a 502 with its own reason and the row becomes failed/repo_not_found, which
+// the create route can replace (see TestBuilderRepoCreate_DeletedRepository...).
 func TestBuilderRepoSync_DivergedRepositoryDeletedIs502RepoNotFound(t *testing.T) {
 	e := newBPubEnv(t)
 	s := e.session(t)
@@ -166,8 +167,112 @@ func TestBuilderRepoSync_DivergedRepositoryDeletedIs502RepoNotFound(t *testing.T
 	if w.Code != http.StatusBadGateway || reasonOf(t, w) != githubsync.ReasonRepoNotFound {
 		t.Fatalf("%d %s, want 502 repo_not_found", w.Code, w.Body.String())
 	}
-	if row, _ := e.repoRow(t, s.ID); row.state != githubsync.StateDiverged {
-		t.Fatalf("row = %+v, want diverged", row)
+	if row, _ := e.repoRow(t, s.ID); row.state != githubsync.StateFailed || row.reason != githubsync.ReasonRepoNotFound {
+		t.Fatalf("row = %+v, want failed/repo_not_found", row)
+	}
+}
+
+// seedCommit records a mirrored turn for the session, as the engine does after a push.
+func (e *bpubEnv) seedCommit(t *testing.T, id, local, remote string) {
+	t.Helper()
+	if _, err := e.pool.Exec(context.Background(),
+		`INSERT INTO zeep_system.builder_repo_commits (session_id, turn_seq, local_sha, remote_sha) VALUES ($1, 1, $2, $3)`,
+		id, local, remote); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func (e *bpubEnv) commitCount(t *testing.T, id string) int {
+	t.Helper()
+	var n int
+	if err := e.pool.QueryRow(context.Background(),
+		`SELECT count(*) FROM zeep_system.builder_repo_commits WHERE session_id = $1`, id).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A repository deleted on GitHub (failed, repo_not_found, with its url): the create route asks
+// GitHub again, drops Orbit's row and turn records, and records a new repository. Nothing is
+// written to GitHub.
+func TestBuilderRepoCreate_DeletedRepositoryGetsANewOneAndItsTurnRecordsGo(t *testing.T) {
+	e := newBPubEnv(t)
+	s := e.session(t)
+	e.setSync(t, "auto")
+	e.seedRepoRow(t, s.ID, "https://github.com/acme-org/loja", githubsync.StateFailed, githubsync.ReasonRepoNotFound)
+	e.seedCommit(t, s.ID, e.gh.hex40("a", 1), e.gh.hex40("b", 1))
+	delete(e.gh.repos, "loja")
+	writes := func() int {
+		return e.gh.callsMatching("DELETE /repos/") + e.gh.callsMatching("PATCH /repos/") + e.gh.callsMatching("PUT /repos/")
+	}
+	before := writes()
+
+	w := e.repoCreate(t, e.owner, s.ID, `{"name":"loja-novo"}`)
+	v := decodeJSON[BuilderRepoView](t, w)
+	if w.Code != http.StatusCreated || v.Name != "loja-novo" || v.State != githubsync.StatePending {
+		t.Fatalf("%d %s", w.Code, w.Body.String())
+	}
+	if row, ok := e.repoRow(t, s.ID); !ok || row.name != "loja-novo" || row.state != githubsync.StatePending || e.repoRowCount(t) != 1 {
+		t.Errorf("row = %+v ok=%v rows=%d", row, ok, e.repoRowCount(t))
+	}
+	if n := e.commitCount(t, s.ID); n != 0 {
+		t.Errorf("%d turn records of the old repository kept, want 0", n)
+	}
+	if writes() != before {
+		t.Errorf("the replacement wrote to GitHub outside the new repository: %d writes", writes()-before)
+	}
+}
+
+// The 404 was not a deleted repository (the App lost access, or it came back): GitHub answers
+// now, so the project keeps its row and its records and gets repo_exists.
+func TestBuilderRepoCreate_RepositoryThatAnswersAgainIsNotReplaced(t *testing.T) {
+	e := newBPubEnv(t)
+	s := e.session(t)
+	e.setSync(t, "auto")
+	e.seedRepoRow(t, s.ID, "https://github.com/acme-org/loja", githubsync.StateFailed, githubsync.ReasonRepoNotFound)
+	e.seedCommit(t, s.ID, e.gh.hex40("a", 1), e.gh.hex40("b", 1))
+	e.gh.repos["loja"] = &bpubRepo{}
+
+	w := e.repoCreate(t, e.owner, s.ID, `{"name":"outro"}`)
+	if w.Code != http.StatusConflict || reasonOf(t, w) != RepoActionReasonRepoExists {
+		t.Fatalf("%d %s, want 409 repo_exists", w.Code, w.Body.String())
+	}
+	if row, ok := e.repoRow(t, s.ID); !ok || row.name != "loja" || row.state != githubsync.StateFailed || e.commitCount(t, s.ID) != 1 {
+		t.Errorf("row = %+v ok=%v commits=%d, want it untouched", row, ok, e.commitCount(t, s.ID))
+	}
+}
+
+// Failed for another reason: still a repository that exists, never replaced.
+func TestBuilderRepoCreate_FailedForAnotherReasonIsRepoExists(t *testing.T) {
+	e := newBPubEnv(t)
+	s := e.session(t)
+	e.setSync(t, "auto")
+	e.seedRepoRow(t, s.ID, "https://github.com/acme-org/loja", githubsync.StateFailed, githubsync.ReasonPermission)
+	w := e.repoCreate(t, e.owner, s.ID, `{"name":"outro"}`)
+	if w.Code != http.StatusConflict || reasonOf(t, w) != RepoActionReasonRepoExists {
+		t.Fatalf("%d %s, want 409 repo_exists", w.Code, w.Body.String())
+	}
+}
+
+// The whole way out for a diverged project whose repository was deleted: the resume answers 502
+// repo_not_found and records it, then the create route gives the project a new repository.
+func TestBuilderRepoSync_DivergedRepositoryDeletedThenANewRepositoryCanBeCreated(t *testing.T) {
+	e := newBPubEnv(t)
+	s := e.session(t)
+	head := e.gh.hex40("a", 1)
+	e.seedDiverged(t, s.ID, head, head)
+	e.seedCommit(t, s.ID, e.gh.hex40("c", 1), head)
+	delete(e.gh.repos, "loja")
+
+	if w := e.repoSync(t, e.owner, s.ID); w.Code != http.StatusBadGateway {
+		t.Fatalf("sync: %d %s", w.Code, w.Body.String())
+	}
+	w := e.repoCreate(t, e.owner, s.ID, `{"name":"loja-novo"}`)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", w.Code, w.Body.String())
+	}
+	if row, ok := e.repoRow(t, s.ID); !ok || row.name != "loja-novo" || row.state != githubsync.StatePending || e.commitCount(t, s.ID) != 0 {
+		t.Errorf("row = %+v ok=%v commits=%d", row, ok, e.commitCount(t, s.ID))
 	}
 }
 

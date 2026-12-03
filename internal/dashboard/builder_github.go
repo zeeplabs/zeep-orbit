@@ -194,15 +194,18 @@ func (h *BuilderHandler) RepoName(w http.ResponseWriter, r *http.Request) {
 		}
 		suggestion := suggestRepoName(title[0])
 		resp := repoNameResponse{Suggestion: &suggestion}
-		// Best effort: a missing or failing GitHub only drops "available".
+		// Best effort: a missing or failing GitHub only drops "available". When the slug is
+		// taken the suggestion is the first free numbered variant, the name the server would
+		// pick for this title, so the dialog does not open on a name that cannot be used.
 		if cfg, err := GetGitHubConfig(ctx, h.pool); err == nil && cfg != nil && cfg.InstallationID != nil && cfg.OrgLogin != "" {
 			if client, err := h.githubClient(ctx); err == nil && client != nil {
-				exists, err := client.RepoExists(ctx, cfg.OrgLogin, suggestion)
+				free, ok, err := firstFreeRepoName(ctx, client, cfg.OrgLogin, suggestion)
 				if err != nil {
 					h.logger.Warn("builder repo-name: github availability check failed", zap.Error(err))
 				} else {
-					available := !exists
-					resp.Available = &available
+					suggestion = free
+					resp.Suggestion = &suggestion
+					resp.Available = &ok
 				}
 			}
 		}

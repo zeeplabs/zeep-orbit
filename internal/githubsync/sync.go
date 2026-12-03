@@ -356,7 +356,8 @@ type HeadReader interface {
 // compare with), ErrRetryDiverged and nothing is written. It only reads: it
 // never writes to GitHub, so it cannot overwrite what was pushed outside Orbit.
 // A repository that no longer exists is github.ErrRepoNotFound (wrapped), not a
-// divergence. A GitHub read failure is returned wrapped, with the state untouched. The
+// divergence; the row becomes failed with reason repo_not_found, which the create
+// route can replace. A GitHub read failure is returned wrapped, with the state untouched. The
 // caller holds the session lock.
 func RetryDiverged(ctx context.Context, st Store, gh HeadReader, sessionID string) error {
 	repo, err := st.GetRepo(ctx, sessionID)
@@ -381,6 +382,12 @@ func RetryDiverged(ctx context.Context, st Store, gh HeadReader, sessionID strin
 			return fmt.Errorf("githubsync: check repository: %w", err)
 		}
 		if !found {
+			// Nothing is left to reconcile: record it as a failed repository (reason
+			// repo_not_found) so the project can be given a new one. A failure to
+			// record is only logged; the caller still answers repo_not_found.
+			if err := st.SetState(ctx, sessionID, StateFailed, ReasonRepoNotFound); err != nil {
+				log.Printf("githubsync: record repo_not_found for %s: %v", sessionID, err)
+			}
 			return fmt.Errorf("githubsync: %s/%s: %w", repo.Owner, repo.Name, github.ErrRepoNotFound)
 		}
 		return ErrRetryDiverged

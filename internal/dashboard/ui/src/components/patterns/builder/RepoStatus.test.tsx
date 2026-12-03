@@ -287,6 +287,22 @@ describe('RepoActions', () => {
     expect(retryMutate).not.toHaveBeenCalled()
   })
 
+  test('a repository deleted on GitHub (failed, repo_not_found) offers a new repository, not the retry', async () => {
+    actions({ repo: repo({ state: 'failed', reason: 'repo_not_found' }) })
+    expect(screen.queryByRole('button', { name: 'Retry sync' })).not.toBeInTheDocument()
+    const user = await openCreate('Create a new repository')
+    expect(screen.getByText(/was deleted on GitHub/)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Create repository' }))
+    expect(createMutate).toHaveBeenCalledOnce()
+    expect(retryMutate).not.toHaveBeenCalled()
+  })
+
+  test('a failed sync with another reason keeps Retry sync, even when the repository answered 404 once', () => {
+    actions({ repo: repo({ state: 'failed', reason: 'permission' }) })
+    expect(screen.getByRole('button', { name: 'Retry sync' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Create a new repository' })).not.toBeInTheDocument()
+  })
+
   test('the new repository of a diverged first push needs GitHub ready and an unpublished project', () => {
     status = { data: { ...okStatus, eligible: false, reason: 'github_not_configured', org: '' } }
     const notReady = actions({ repo: repo({ state: 'diverged', remote_sha: '' }) })

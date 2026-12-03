@@ -24,8 +24,11 @@ interface CreateRepoDialogProps {
    * there is none or when that name was the taken one: the suggestion from the title is used.
    */
   recordedName: string
-  /** The project already has a repository whose first copy was found diverged: this makes a new one. */
-  replacing: boolean
+  /**
+   * The project already has a repository this makes a new one for: `diverged` (its first copy found
+   * changes made outside Orbit) or `gone` (it was deleted on GitHub). null for a first repository.
+   */
+  replacing: 'diverged' | 'gone' | null
   pending: boolean
   /** Localized text of the last refusal, empty when there is none. */
   errorText: string
@@ -74,7 +77,9 @@ function CreateRepoForm({ onOpenChange, org, title, recordedName, replacing, pen
         <DialogHeader>
           <DialogTitle>{t('builder.page.repo.createDialog.title')}</DialogTitle>
           <DialogDescription>
-            {replacing ? t('builder.page.repo.createDialog.replacing') : t('builder.page.repo.createDialog.description')}
+            {replacing === 'diverged' && t('builder.page.repo.createDialog.replacing')}
+            {replacing === 'gone' && t('builder.page.repo.createDialog.replacingGone')}
+            {replacing === null && t('builder.page.repo.createDialog.description')}
           </DialogDescription>
         </DialogHeader>
         <RepoNameStep org={org} value={name} onChange={setTyped} check={check} disabled={pending} loadingSuggestion={waiting} />
