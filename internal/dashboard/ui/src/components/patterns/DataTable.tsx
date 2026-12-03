@@ -105,7 +105,10 @@ export function DataTable<T>({
         className="overflow-hidden rounded-[14px] border border-[var(--border)] bg-[var(--surface)]"
         aria-busy={loading || undefined}
       >
-      <div className="overflow-x-auto">
+      {/* `relative` makes this scroller the containing block of the `sr-only` cells below
+          (position: absolute). Without it they escape the overflow clip and, sitting in the
+          last column, widen the whole page: a horizontal page scroll instead of one inside the table. */}
+      <div className="relative overflow-x-auto" data-testid="data-table-scroll">
         <table className="w-full border-collapse text-sm">
           {caption && <caption className="sr-only">{caption}</caption>}
           <thead>

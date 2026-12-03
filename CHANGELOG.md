@@ -9,6 +9,22 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.12.0-beta.5] — 2026-12-03
+
+> Pre-release. Published only as `1.12.0-beta.5`; `latest` stays on the previous stable. Install by explicit version.
+
+### Added
+
+- **App details, API tab: button to the API documentation.** The **API** tab of an app has an **Open API documentation** button (new tab) next to the base URL. Until now the documentation was reachable only from the app cards in the list.
+
+### Changed
+
+- **Apps list: the whole card opens the app, and the grid fills the row.** The pencil button on the backend-app cards is gone: clicking the card (or Enter on its title, which is the link, so keyboard and screen readers work too) opens the app details. **Users**, **API docs** and **Delete** keep their buttons and do not open the details. The card grid (backend, frontend and builder sections) now grows its columns to fill the row instead of fixed 280 to 340 px tracks, so it no longer leaves an empty band on the right at 2 or 3 columns; the column count follows the window width (one column on a phone, five at 1920 px). The unused `apps.edit` text was removed.
+
+### Fixed
+
+- **Dashboard: a wide table no longer scrolls the whole page.** In the Data Browser (and every screen that uses the shared table) a table wider than the window made the page itself scroll sideways, with a second scrollbar under the sidebar and the content. The table's visually hidden cells (the actions column header, the caption) are absolutely positioned and had no positioned ancestor, so they escaped the table's scroll area and, sitting in the last column, widened the page. The scroll area is now their containing block, so only the table scrolls. The Data Browser toolbar (Simple view, Filters, Export CSV, refresh) also wraps on narrow screens instead of overflowing. Checked in a real browser from 320 to 1920 px.
+
 ## [1.12.0-beta.4] — 2026-12-03
 
 > Pre-release. Published only as `1.12.0-beta.4`; `latest` stays on the previous stable. Install by explicit version.

@@ -18,9 +18,10 @@ The app is provisioned instantly: schema created in PostgreSQL, tables created, 
 
 ## Editing an App
 
-- Click the pencil icon on any app card
+- Click the app card (or press Enter on its name) to open the app details
 - Modify tables and columns
 - Changes are applied idempotently
+- The **API** tab has an **Open API documentation** button, the same documentation as the **API docs** button on the card
 
 ## Deleting an App
 
