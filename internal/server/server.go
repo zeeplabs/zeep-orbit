@@ -414,10 +414,12 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 		// /api/frontend-apps/{id}/members — the handler determines the
 		// axis from the request URL path.
 		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/members", dashH.ListAppMembers)
+		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/member-candidates", dashH.ListAppMemberCandidates)
 		r.With(dashboard.RequireAuth(pool)).Post("/api/apps/{id}/members", dashH.AddAppMember)
 		r.With(dashboard.RequireAuth(pool)).Patch("/api/apps/{id}/members/{userId}", dashH.UpdateAppMember)
 		r.With(dashboard.RequireAuth(pool)).Delete("/api/apps/{id}/members/{userId}", dashH.RemoveAppMember)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/frontend-apps/{id}/members", dashH.ListAppMembers)
+		r.With(dashboard.RequireAuth(pool)).Get("/api/frontend-apps/{id}/member-candidates", dashH.ListAppMemberCandidates)
 		r.With(dashboard.RequireAuth(pool)).Post("/api/frontend-apps/{id}/members", dashH.AddAppMember)
 		r.With(dashboard.RequireAuth(pool)).Patch("/api/frontend-apps/{id}/members/{userId}", dashH.UpdateAppMember)
 		r.With(dashboard.RequireAuth(pool)).Delete("/api/frontend-apps/{id}/members/{userId}", dashH.RemoveAppMember)
