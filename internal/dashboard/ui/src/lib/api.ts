@@ -51,6 +51,8 @@ export interface AppDef {
   auth_email_enabled: boolean
   enduser_roles_config: string[]
   default_enduser_role: string
+  /** Per-provider login config (google, ...); `enabled` says whether that login is on. */
+  auth_providers?: Record<string, { enabled?: boolean } | undefined>
   owner_id: string
   owner_email?: string
   owner_name?: string
