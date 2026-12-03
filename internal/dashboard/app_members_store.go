@@ -25,6 +25,13 @@ type AppMember struct {
 	UserID        string  `json:"user_id"`
 	Role          AppRole `json:"role"`
 	CreatedAt     string  `json:"created_at"`
+	// UserName and UserEmail identify the member in the list. They come from
+	// zeep_system.dashboard_users in the same query, so the caller (an app admin,
+	// who cannot call the superadmin-only GET /users) can show who the member is
+	// instead of a bare id. Only ListAppMembers fills them; the single-row
+	// results of add and update leave them empty.
+	UserName  string `json:"user_name,omitempty"`
+	UserEmail string `json:"user_email,omitempty"`
 }
 
 // ErrLastAppAdmin is the sentinel returned by UpdateAppMemberRole and
@@ -91,17 +98,21 @@ func ListAppMembers(ctx context.Context, pool *db.Pool, app AppRef) ([]*AppMembe
 	)
 	if app.BackendAppID != "" {
 		rows, err = pool.Query(ctx,
-			`SELECT id, backend_app_id, frontend_app_id, user_id, role, created_at::text
-			 FROM zeep_system.app_members
-			 WHERE backend_app_id = $1
-			 ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, created_at`,
+			`SELECT m.id, m.backend_app_id, m.frontend_app_id, m.user_id, m.role, m.created_at::text,
+			        COALESCE(u.name, ''), COALESCE(u.email, '')
+			 FROM zeep_system.app_members m
+			 LEFT JOIN zeep_system.dashboard_users u ON u.id = m.user_id
+			 WHERE m.backend_app_id = $1
+			 ORDER BY CASE m.role WHEN 'admin' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, m.created_at`,
 			app.BackendAppID)
 	} else {
 		rows, err = pool.Query(ctx,
-			`SELECT id, backend_app_id, frontend_app_id, user_id, role, created_at::text
-			 FROM zeep_system.app_members
-			 WHERE frontend_app_id = $1
-			 ORDER BY CASE role WHEN 'admin' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, created_at`,
+			`SELECT m.id, m.backend_app_id, m.frontend_app_id, m.user_id, m.role, m.created_at::text,
+			        COALESCE(u.name, ''), COALESCE(u.email, '')
+			 FROM zeep_system.app_members m
+			 LEFT JOIN zeep_system.dashboard_users u ON u.id = m.user_id
+			 WHERE m.frontend_app_id = $1
+			 ORDER BY CASE m.role WHEN 'admin' THEN 0 WHEN 'editor' THEN 1 ELSE 2 END, m.created_at`,
 			app.FrontendAppID)
 	}
 	if err != nil {
@@ -111,7 +122,7 @@ func ListAppMembers(ctx context.Context, pool *db.Pool, app AppRef) ([]*AppMembe
 	var out []*AppMember
 	for rows.Next() {
 		var m AppMember
-		if err := rows.Scan(&m.ID, &m.BackendAppID, &m.FrontendAppID, &m.UserID, &m.Role, &m.CreatedAt); err != nil {
+		if err := rows.Scan(&m.ID, &m.BackendAppID, &m.FrontendAppID, &m.UserID, &m.Role, &m.CreatedAt, &m.UserName, &m.UserEmail); err != nil {
 			return nil, fmt.Errorf("rbac: scan app member: %w", err)
 		}
 		out = append(out, &m)
