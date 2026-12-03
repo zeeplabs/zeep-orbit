@@ -225,7 +225,7 @@ function DatabaseTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data
   const deleteTable = useDeleteAppTable(app.id);
 
   const { data: sysCfg } = useSystemConfig();
-  const requireRls = Boolean(sysCfg?.require_rls_default) && app.auth_email_enabled;
+  const requireRls = Boolean(sysCfg?.require_rls_default) && endUserAuthEnabled(app);
   const defaultRls = requireRls ? "enabled" : "";
 
   const addTable = () => {
@@ -254,7 +254,7 @@ function DatabaseTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data
             appId={app.id}
             table={tbl}
             otherTables={app.tables.filter((other) => other.id && other.id !== tbl.id)}
-            authEmailEnabled={app.auth_email_enabled}
+            endUserAuthEnabled={endUserAuthEnabled(app)}
             locked={editingKey !== null && editingKey !== tbl.id}
             startInEdit={false}
             onEnterEdit={() => setEditingKey(tbl.id!)}
@@ -273,7 +273,7 @@ function DatabaseTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data
             appId={app.id}
             table={draftTable}
             otherTables={app.tables.filter((other) => other.id)}
-            authEmailEnabled={app.auth_email_enabled}
+            endUserAuthEnabled={endUserAuthEnabled(app)}
             draftRlsHint={requireRls ? t("tableCard.defaultRlsHint") : ""}
             locked={false}
             startInEdit

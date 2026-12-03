@@ -411,7 +411,7 @@ func (h *BuilderHandler) revalidatePlan(ctx context.Context, user *DashboardUser
 	if err != nil {
 		return fmt.Errorf("dashboard: builder: load system config to revalidate plan: %w", err)
 	}
-	if err := plan.Validate(app.Tables, app.AuthEmailEnabled, sysCfg.RequireRLSDefault); err != nil {
+	if err := plan.Validate(app.Tables, app.AuthEmailEnabled, anyProviderEnabled(app.AuthProviders), sysCfg.RequireRLSDefault); err != nil {
 		var te *tools.ToolError
 		if errors.As(err, &te) {
 			return &builderPlanStaleError{reason: te.Msg}
