@@ -130,14 +130,14 @@ func TestValidateTableInputAcceptsPolicyWithEmailAuth(t *testing.T) {
 
 // TestValidateTableInputRejectsPolicyWithoutEmailAuth covers spec Edge
 // Cases: "policy" needs owner_id -> _auth_users FK just like "owner"/
-// "enabled", so it must be rejected without email auth too.
+// "enabled", so it must be rejected without any end-user login too.
 func TestValidateTableInputRejectsPolicyWithoutEmailAuth(t *testing.T) {
 	tbl := AppTableRow{Name: "posts", RLS: "policy", Columns: []config.ColumnConfig{{Name: "title", Type: "text"}}}
 	err := validateTableInput(tbl, false, nil)
 	if err == nil {
 		t.Fatal("expected error for rls:policy table without email auth, got nil")
 	}
-	wantMsg := `table posts uses restricted access (RLS), which requires 'Email Authentication' to be enabled for this app`
+	wantMsg := `table posts uses restricted access (RLS), which requires an end-user login (email/password or a provider such as Google) to be enabled for this app`
 	if err.Error() != wantMsg {
 		t.Fatalf("err = %q, want %q", err.Error(), wantMsg)
 	}

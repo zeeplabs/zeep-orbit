@@ -184,13 +184,15 @@ func parseTableAccess(operation json.RawMessage) (access, reason string, err err
 // the plan, an invalid column or index, a policy on a table with no access mode
 // at that point, or a table whose declared access contradicts what the plan
 // does to it. tables is not modified; authEmail is the app's current email
-// auth flag. Nothing is written.
+// auth flag and providerAuth says whether a login provider such as Google is on
+// (a toggle_auth operation changes only the email flag). Restricted access needs
+// either one. Nothing is written.
 //
 // requireRLSDefault is system_config.require_rls_default: with it on (and email
 // auth on at that point of the plan) a new table is created restricted, exactly
 // as CreateAppTableForUser does, so a table declared public is refused. The
 // agent cannot opt a table out of the operator's default.
-func (p *BuilderPlan) Validate(tables []AppTableRow, authEmail, requireRLSDefault bool) error {
+func (p *BuilderPlan) Validate(tables []AppTableRow, authEmail, providerAuth, requireRLSDefault bool) error {
 	state := make([]AppTableRow, len(tables))
 	copy(state, tables)
 
@@ -219,7 +221,7 @@ func (p *BuilderPlan) Validate(tables []AppTableRow, authEmail, requireRLSDefaul
 	}
 	// revalidate checks the table at idx as the dashboard would after the
 	// change (identifiers, types, duplicates, references and indexes).
-	revalidate := func(idx int) error { return validateTableInput(state[idx], authEmail, othersOf(idx)) }
+	revalidate := func(idx int) error { return validateTableInput(state[idx], authEmail || providerAuth, othersOf(idx)) }
 
 	for i, po := range p.Ops {
 		op := po.Op
@@ -233,11 +235,11 @@ func (p *BuilderPlan) Validate(tables []AppTableRow, authEmail, requireRLSDefaul
 		switch op.Kind {
 		case "add_table":
 			row := AppTableRow{Name: op.AddTable.Name, Columns: planColumnsToConfig(op.AddTable.Columns),
-				RLS: resolveTableRLS("", requireRLSDefault, authEmail)}
+				RLS: resolveTableRLS("", requireRLSDefault, authEmail || providerAuth)}
 			if row.RLS != "" && po.Access == builderAccessPublic {
 				return fail("this server creates new tables restricted by default, so table %q cannot be public; declare owner or policy and set its access mode", row.Name)
 			}
-			if err := validateTableInput(row, authEmail, state); err != nil {
+			if err := validateTableInput(row, authEmail || providerAuth, state); err != nil {
 				return fail("%s", err.Error())
 			}
 			state = append(state, row)
@@ -319,8 +321,8 @@ func (p *BuilderPlan) Validate(tables []AppTableRow, authEmail, requireRLSDefaul
 			if !config.ValidRLS(op.SetRLSMode.Mode) {
 				return fail("access mode %q is invalid (use \"\", \"owner\", \"enabled\" or \"policy\")", op.SetRLSMode.Mode)
 			}
-			if config.HasOwnerColumn(op.SetRLSMode.Mode) && !authEmail {
-				return fail("table %q cannot use a restricted access mode while email authentication is off; add a toggle_auth operation before it", op.SetRLSMode.Table)
+			if config.HasOwnerColumn(op.SetRLSMode.Mode) && !(authEmail || providerAuth) {
+				return fail("table %q cannot use a restricted access mode while no end-user login is on; add a toggle_auth operation before it", op.SetRLSMode.Table)
 			}
 			state[idx].RLS = op.SetRLSMode.Mode
 
@@ -423,7 +425,7 @@ func (b *builderTools) proposeBackendPlan(ctx context.Context, call tools.Call) 
 	if err != nil {
 		return tools.Result{}, fmt.Errorf("dashboard: builder tools: load system config for plan: %w", err)
 	}
-	if err := plan.Validate(app.Tables, app.AuthEmailEnabled, sysCfg.RequireRLSDefault); err != nil {
+	if err := plan.Validate(app.Tables, app.AuthEmailEnabled, anyProviderEnabled(app.AuthProviders), sysCfg.RequireRLSDefault); err != nil {
 		return tools.Result{}, err
 	}
 	return tools.Result{Content: fmt.Sprintf(

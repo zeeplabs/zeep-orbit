@@ -51,6 +51,8 @@ export interface AppDef {
   auth_email_enabled: boolean
   enduser_roles_config: string[]
   default_enduser_role: string
+  /** Per-provider login config (google, ...); `enabled` says whether that login is on. */
+  auth_providers?: Record<string, { enabled?: boolean } | undefined>
   owner_id: string
   owner_email?: string
   owner_name?: string
@@ -1139,6 +1141,9 @@ export interface AppMember {
   user_id: string
   role: AppRole
   created_at: string
+  /** Name and email of the member, filled by the list endpoint (empty on add/update responses). */
+  user_name?: string
+  user_email?: string
 }
 
 export interface AppMemberListResponse {
@@ -1150,6 +1155,11 @@ export type AppAxis = 'backend' | 'frontend'
 function appMembersPath(axis: AppAxis, appId: string): string {
   const base = axis === 'backend' ? 'apps' : 'frontend-apps'
   return `/dashboard/api/${base}/${appId}/members`
+}
+
+function appMemberCandidatesPath(axis: AppAxis, appId: string): string {
+  const base = axis === 'backend' ? 'apps' : 'frontend-apps'
+  return `/dashboard/api/${base}/${appId}/member-candidates`
 }
 
 /**
@@ -1166,6 +1176,30 @@ export function useAppMembers(
     queryKey: ['app-members', axis, appId],
     queryFn: () => apiFetch<AppMemberListResponse>(appMembersPath(axis, appId)),
     enabled: Boolean(appId),
+  })
+}
+
+/** A user an app manager can still add: only what the picker needs. */
+export interface AppMemberCandidate {
+  id: string
+  name?: string
+  email: string
+}
+
+/**
+ * Users that are not members of the app yet, for the "Add member" picker. Unlike GET /users
+ * (superadmin-only) it works for any manager of the app, and returns only id, name and email.
+ * Fetched only while the picker is open.
+ */
+export function useAppMemberCandidates(
+  appId: string,
+  axis: AppAxis,
+  enabled: boolean,
+): UseQueryResult<{ candidates: AppMemberCandidate[] }> {
+  return useQuery({
+    queryKey: ['app-member-candidates', axis, appId],
+    queryFn: () => apiFetch<{ candidates: AppMemberCandidate[] }>(appMemberCandidatesPath(axis, appId)),
+    enabled: Boolean(appId) && enabled,
   })
 }
 
@@ -1188,6 +1222,7 @@ export function useAddAppMember(
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['app-members', axis, appId] })
+      qc.invalidateQueries({ queryKey: ['app-member-candidates', axis, appId] })
     },
     onError: (error) => {
       toast.error(error.message)
@@ -1233,6 +1268,7 @@ export function useRemoveAppMember(
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['app-members', axis, appId] })
+      qc.invalidateQueries({ queryKey: ['app-member-candidates', axis, appId] })
     },
     onError: (error) => {
       toast.error(error.message)
