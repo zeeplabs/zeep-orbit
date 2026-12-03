@@ -95,6 +95,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/miapp/tareas
 | **Credenciales de sincronización** | Deploy keys por app para sincronizar local↔repo   |
 | **Deploys recientes**    | Lista en vivo de los últimos deploys en Render de tus apps frontend |
 | **AI Frontend Builder**  | Describe un frontend en un chat, aprueba el plan que propone, míralo en un preview en vivo conectado a tu app backend y publícalo (opcional, requiere el servicio builder) |
+| **Sincronización del AI Builder con GitHub** | Opcional: un repositorio privado de GitHub por proyecto, un commit por turno en `orbit/work`, `main` se crea con el primer commit y se actualiza en Publish (desactivado por defecto, requiere una GitHub App en una organización) |
 | **Home en chat y Mis proyectos** | Home en formato de chat para iniciar un frontend desde un mensaje, página de proyectos con estado e hito actual y un interruptor a la interfaz avanzada (requiere el builder) |
 
 ### Plataforma

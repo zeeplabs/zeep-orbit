@@ -46,6 +46,19 @@ var ErrRemoteMoved = errors.New("github: the remote branch changed since the las
 // renamed, or the installation lost access. It is not "moved".
 var ErrRepoNotFound = errors.New("github: repository not found or not accessible")
 
+// ErrPermission matches (errors.Is) a 403 that is not rate limiting: the
+// installation lacks a permission (Administration, Contents) or was revoked.
+// The sync engine maps it to the fixed reason "permission".
+var ErrPermission = errors.New("github: the installation lacks permission")
+
+// permissionError keeps the descriptive message of each call site and matches
+// ErrPermission.
+type permissionError struct{ msg string }
+
+func (e *permissionError) Error() string { return e.msg }
+
+func (e *permissionError) Is(target error) bool { return target == ErrPermission }
+
 // ErrRepoExists is returned by CreateEmptyRepo when a repository with that name
 // already exists in the organization.
 var ErrRepoExists = errors.New("github: repository already exists")
@@ -122,7 +135,7 @@ func (c *Client) CreateEmptyRepo(ctx context.Context, owner, name string, privat
 			return RepoInfo{}, rlErr
 		}
 		if resp.StatusCode == http.StatusForbidden {
-			return RepoInfo{}, fmt.Errorf("github: the installation lacks permission to create repositories in %q (needs Administration)", owner)
+			return RepoInfo{}, &permissionError{msg: fmt.Sprintf("github: the installation lacks permission to create repositories in %q (needs Administration)", owner)}
 		}
 		return RepoInfo{}, unexpectedStatusError(resp, body)
 	default:
@@ -176,7 +189,7 @@ func (c *Client) CommitTree(ctx context.Context, owner, repo, branch string, fil
 	case !exists && expectedParent != "":
 		// The ref lookup answers 404 for a missing branch and for a missing
 		// repository alike: tell them apart before blaming an outside push.
-		found, rerr := c.repoExists(ctx, owner, repo)
+		found, rerr := c.RepoExists(ctx, owner, repo)
 		if rerr != nil {
 			return "", rerr
 		}
@@ -280,8 +293,11 @@ func (c *Client) branchHead(ctx context.Context, owner, repo, branch string) (sh
 	}
 }
 
-// repoExists reports whether the repository answers GET /repos/{owner}/{repo}.
-func (c *Client) repoExists(ctx context.Context, owner, repo string) (bool, error) {
+// RepoExists reports whether the repository answers GET /repos/{owner}/{repo}:
+// 200 is true, 404 is false. Rate limiting maps to ErrRateLimited and any other
+// status (403 without rate-limit headers, 5xx) to an error without the response
+// body.
+func (c *Client) RepoExists(ctx context.Context, owner, repo string) (bool, error) {
 	u := fmt.Sprintf("%s/repos/%s/%s", githubAPIBaseURL, url.PathEscape(owner), url.PathEscape(repo))
 	resp, body, err := c.doAuthenticated(ctx, http.MethodGet, u, nil)
 	if err != nil {
@@ -299,14 +315,19 @@ func (c *Client) repoExists(ctx context.Context, owner, repo string) (bool, erro
 }
 
 // apiStatusError maps a non-success response to a RateLimitError when GitHub is
-// rate limiting, and to the generic unexpected-status error otherwise.
-func apiStatusError(resp *http.Response, body []byte) error {
+// rate limiting, and to a generic status error otherwise. The response body is
+// never put in the error text: it can echo repository or path details and these
+// errors end up in logs and HTTP responses.
+func apiStatusError(resp *http.Response, _ []byte) error {
 	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
 		if rlErr := rateLimitErrorFromResponse(resp); rlErr != nil {
 			return rlErr
 		}
+		if resp.StatusCode == http.StatusForbidden {
+			return &permissionError{msg: "github: the installation lacks permission for this repository (403)"}
+		}
 	}
-	return unexpectedStatusError(resp, body)
+	return fmt.Errorf("github: unexpected response status %d", resp.StatusCode)
 }
 
 // commitOnTop uploads the blobs, builds the tree and commit with parent (empty
@@ -452,8 +473,15 @@ func (c *Client) updateRef(ctx context.Context, owner, repo, branch, sha string)
 	switch resp.StatusCode {
 	case http.StatusOK:
 		return nil
-	case http.StatusUnprocessableEntity, http.StatusNotFound:
-		// 422 "Update is not a fast forward" / "Reference does not exist".
+	case http.StatusUnprocessableEntity:
+		// "Update is not a fast forward".
+		return ErrRemoteMoved
+	case http.StatusNotFound:
+		// "Reference does not exist" and a vanished repository answer alike:
+		// tell them apart before blaming an outside push.
+		if err := c.requireRepo(ctx, owner, repo); err != nil {
+			return err
+		}
 		return ErrRemoteMoved
 	default:
 		return fmt.Errorf("github: update ref: %w", apiStatusError(resp, body))
@@ -489,19 +517,83 @@ func (c *Client) createRef(ctx context.Context, owner, repo, branch, sha string)
 // refPathRaw is "heads/<branch>" unescaped, for JSON bodies.
 func refPathRaw(branch string) string { return "heads/" + branch }
 
+// The placeholder commit CommitTree makes on an empty repository (the Git Data
+// API refuses blobs there). IsInitPlaceholder recognizes it by all three marks.
+const (
+	InitPlaceholderMessage = "Initialize repository"
+	InitPlaceholderPath    = ".orbit-init"
+)
+
+// IsInitPlaceholder reports whether commit is the placeholder CommitTree made
+// on an empty repository: the message is InitPlaceholderMessage, the commit has
+// no parent and its tree holds exactly one file, InitPlaceholderPath. All three
+// must hold, so a commit somebody else made is never mistaken for it. The sync
+// engine uses it to resume a first push that died between the placeholder and
+// the real commit.
+func (c *Client) IsInitPlaceholder(ctx context.Context, owner, repo, commit string) (bool, error) {
+	if err := validRepoRef(owner, repo, ""); err != nil {
+		return false, err
+	}
+	if !shaPattern.MatchString(commit) {
+		return false, errors.New("github: commit must be a 40-character sha")
+	}
+	resp, body, err := c.doAuthenticated(ctx, http.MethodGet, gitAPI(owner, repo, "commits/"+url.PathEscape(commit)), nil)
+	if err != nil {
+		return false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("github: read commit: %w", apiStatusError(resp, body))
+	}
+	var parsedCommit struct {
+		Message string            `json:"message"`
+		Parents []json.RawMessage `json:"parents"`
+		Tree    struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := json.Unmarshal(body, &parsedCommit); err != nil || parsedCommit.Tree.SHA == "" {
+		return false, errors.New("github: read commit: unexpected response")
+	}
+	if strings.TrimSpace(parsedCommit.Message) != InitPlaceholderMessage || len(parsedCommit.Parents) != 0 {
+		return false, nil
+	}
+
+	resp2, body2, err := c.doAuthenticated(ctx, http.MethodGet, gitAPI(owner, repo, "trees/"+url.PathEscape(parsedCommit.Tree.SHA)), nil)
+	if err != nil {
+		return false, err
+	}
+	defer resp2.Body.Close()
+	if resp2.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("github: read tree: %w", apiStatusError(resp2, body2))
+	}
+	var parsedTree struct {
+		Tree []struct {
+			Path string `json:"path"`
+			Type string `json:"type"`
+		} `json:"tree"`
+		Truncated bool `json:"truncated"`
+	}
+	if err := json.Unmarshal(body2, &parsedTree); err != nil {
+		return false, errors.New("github: read tree: unexpected response")
+	}
+	return !parsedTree.Truncated && len(parsedTree.Tree) == 1 &&
+		parsedTree.Tree[0].Path == InitPlaceholderPath && parsedTree.Tree[0].Type == "blob", nil
+}
+
 // bootstrapEmptyRepo creates the first commit of an empty repository through
 // the Contents API (the only write GitHub accepts on a repository without
 // commits) and returns its sha.
 func (c *Client) bootstrapEmptyRepo(ctx context.Context, owner, repo, branch string) (string, error) {
 	reqBody, err := json.Marshal(map[string]string{
-		"message": "Initialize repository",
+		"message": InitPlaceholderMessage,
 		"content": base64.StdEncoding.EncodeToString([]byte("initialized\n")),
 		"branch":  branch,
 	})
 	if err != nil {
 		return "", fmt.Errorf("github: marshal bootstrap request body: %w", err)
 	}
-	endpoint := fmt.Sprintf("%s/repos/%s/%s/contents/.orbit-init", githubAPIBaseURL, url.PathEscape(owner), url.PathEscape(repo))
+	endpoint := fmt.Sprintf("%s/repos/%s/%s/contents/%s", githubAPIBaseURL, url.PathEscape(owner), url.PathEscape(repo), InitPlaceholderPath)
 	resp, body, err := c.doAuthenticated(ctx, http.MethodPut, endpoint, reqBody)
 	if err != nil {
 		return "", err
@@ -520,4 +612,299 @@ func (c *Client) bootstrapEmptyRepo(ctx context.Context, owner, repo, branch str
 		return "", errors.New("github: initialize empty repository: unexpected response")
 	}
 	return parsed.Commit.SHA, nil
+}
+
+// ChangeSet is the difference CommitIncremental applies on top of the remote
+// head. Upserts holds added and modified files (full content, binary safe);
+// Deleted holds repository-relative paths that must disappear.
+type ChangeSet struct {
+	Upserts []TreeFile
+	Deleted []string
+}
+
+// CommitIncremental commits changes on top of expectedHead on branch of
+// owner/repo and returns the commit sha. Unlike CommitTree it builds the tree
+// from base_tree (the tree of expectedHead): only added or modified files are
+// uploaded as blobs, and deleted paths go into the tree request with sha:null.
+//
+// The commit's parent is expectedHead and its message ends with the trailer
+// "Orbit-Commit: <localSHA>", which lets a later run map remote commits back to
+// the local ones. The branch ref is moved with force:false. If the remote head
+// is not expectedHead (checked before any write, and enforced again by the ref
+// update to close the race) it returns ErrRemoteMoved and has not moved the
+// ref; if the repository answers 404, ErrRepoNotFound.
+func (c *Client) CommitIncremental(ctx context.Context, owner, repo, branch string, changes ChangeSet, message, localSHA, expectedHead string) (string, error) {
+	if err := validRepoRef(owner, repo, branch); err != nil {
+		return "", err
+	}
+	if branch == "" {
+		return "", errors.New("github: branch is required")
+	}
+	if !shaPattern.MatchString(expectedHead) {
+		return "", errors.New("github: expectedHead must be a 40-character commit sha")
+	}
+	if strings.TrimSpace(localSHA) == "" || strings.ContainsAny(localSHA, "\r\n") {
+		return "", errors.New("github: localSHA is required and must be a single line")
+	}
+	message = strings.TrimSpace(message)
+	if message == "" {
+		return "", errors.New("github: commit message is required")
+	}
+	message += "\n\nOrbit-Commit: " + strings.TrimSpace(localSHA)
+	if len(message) > maxCommitMessageLen {
+		return "", errors.New("github: commit message is required and must be under 10000 bytes")
+	}
+	if err := validateChangeSet(changes); err != nil {
+		return "", err
+	}
+
+	head, exists, err := c.branchHead(ctx, owner, repo, branch)
+	if err != nil {
+		return "", err
+	}
+	if !exists {
+		// The ref lookup answers 404 for a missing branch and for a missing
+		// repository alike: tell them apart before blaming an outside push.
+		if err := c.requireRepo(ctx, owner, repo); err != nil {
+			return "", err
+		}
+		return "", ErrRemoteMoved
+	}
+	if !strings.EqualFold(head, expectedHead) {
+		return "", ErrRemoteMoved
+	}
+
+	var blobs []string
+	if len(changes.Upserts) > 0 {
+		blobs, err = c.createBlobs(ctx, owner, repo, changes.Upserts)
+		if err != nil {
+			return "", c.mapRepoNotFound(ctx, owner, repo, err)
+		}
+	}
+
+	type entry struct {
+		Path string  `json:"path"`
+		Mode string  `json:"mode"`
+		Type string  `json:"type"`
+		SHA  *string `json:"sha"` // nil marshals as null: delete the path
+	}
+	entries := make([]entry, 0, len(changes.Upserts)+len(changes.Deleted))
+	for i, f := range changes.Upserts {
+		mode := fileModeRegular
+		if f.Executable {
+			mode = fileModeExecutable
+		}
+		entries = append(entries, entry{Path: f.Path, Mode: mode, Type: "blob", SHA: &blobs[i]})
+	}
+	for _, p := range changes.Deleted {
+		entries = append(entries, entry{Path: p, Mode: fileModeRegular, Type: "blob", SHA: nil})
+	}
+
+	baseTree, err := c.commitTreeSHA(ctx, owner, repo, expectedHead)
+	if err != nil {
+		return "", c.mapRepoNotFound(ctx, owner, repo, err)
+	}
+	treeSHA, err := c.postSHA(ctx, gitAPI(owner, repo, "trees"), map[string]any{"base_tree": baseTree, "tree": entries}, "create tree")
+	if err != nil {
+		return "", c.mapRepoNotFound(ctx, owner, repo, err)
+	}
+	commitSHA, err := c.postSHA(ctx, gitAPI(owner, repo, "commits"),
+		map[string]any{"message": message, "tree": treeSHA, "parents": []string{expectedHead}}, "create commit")
+	if err != nil {
+		return "", c.mapRepoNotFound(ctx, owner, repo, err)
+	}
+	if err := c.updateRef(ctx, owner, repo, branch, commitSHA); err != nil {
+		return "", err
+	}
+	return commitSHA, nil
+}
+
+// validateChangeSet applies the CommitTree limits to the upserts and checks the
+// deleted paths. An empty change set is rejected: there is nothing to commit.
+func validateChangeSet(changes ChangeSet) error {
+	if len(changes.Upserts)+len(changes.Deleted) == 0 {
+		return errors.New("github: the change set is empty")
+	}
+	if len(changes.Upserts)+len(changes.Deleted) > maxCommitFiles {
+		return fmt.Errorf("github: too many changed files (%d, limit %d)", len(changes.Upserts)+len(changes.Deleted), maxCommitFiles)
+	}
+	seen := make(map[string]bool, len(changes.Upserts)+len(changes.Deleted))
+	var total int64
+	for _, f := range changes.Upserts {
+		if err := validateTreePath(f.Path); err != nil {
+			return err
+		}
+		if seen[f.Path] {
+			return fmt.Errorf("github: duplicate file path %q", f.Path)
+		}
+		seen[f.Path] = true
+		if len(f.Content) > maxCommitFileBytes {
+			return fmt.Errorf("github: file %q is too large (limit %d bytes)", f.Path, maxCommitFileBytes)
+		}
+		total += int64(len(f.Content))
+		if total > maxCommitTotalBytes {
+			return fmt.Errorf("github: files are too large in total (limit %d bytes)", maxCommitTotalBytes)
+		}
+	}
+	for _, p := range changes.Deleted {
+		if err := validateTreePath(p); err != nil {
+			return err
+		}
+		if seen[p] {
+			return fmt.Errorf("github: path %q is both changed and deleted", p)
+		}
+		seen[p] = true
+	}
+	return nil
+}
+
+// commitTreeSHA returns the tree sha of a commit (GET git/commits/{sha}).
+func (c *Client) commitTreeSHA(ctx context.Context, owner, repo, commit string) (string, error) {
+	resp, body, err := c.doAuthenticated(ctx, http.MethodGet, gitAPI(owner, repo, "commits/"+url.PathEscape(commit)), nil)
+	if err != nil {
+		return "", err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("github: read commit: %w", apiStatusError(resp, body))
+	}
+	var parsed struct {
+		Tree struct {
+			SHA string `json:"sha"`
+		} `json:"tree"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Tree.SHA == "" {
+		return "", errors.New("github: read commit: unexpected response")
+	}
+	return parsed.Tree.SHA, nil
+}
+
+// requireRepo returns ErrRepoNotFound when the repository answers 404.
+func (c *Client) requireRepo(ctx context.Context, owner, repo string) error {
+	found, err := c.RepoExists(ctx, owner, repo)
+	if err != nil {
+		return err
+	}
+	if !found {
+		return fmt.Errorf("%w: %s/%s", ErrRepoNotFound, owner, repo)
+	}
+	return nil
+}
+
+// mapRepoNotFound turns a 404 from a write step into ErrRepoNotFound after
+// confirming the repository really is gone; any other error is returned as is.
+func (c *Client) mapRepoNotFound(ctx context.Context, owner, repo string, err error) error {
+	if err == nil || !strings.Contains(err.Error(), "status 404") {
+		return err
+	}
+	if rerr := c.requireRepo(ctx, owner, repo); rerr != nil {
+		return rerr
+	}
+	return err
+}
+
+// FastForwardRef moves branch of owner/repo to sha with force:false, after
+// checking that its current head is expectedCurrent. expectedCurrent "" means
+// the branch must not exist yet and the ref is created. ErrRemoteMoved when the
+// head is not expectedCurrent, when the branch appeared or vanished, or when
+// GitHub refuses the update as a non-fast-forward (422): it never forces.
+// ErrRepoNotFound when the repository answers 404.
+func (c *Client) FastForwardRef(ctx context.Context, owner, repo, branch, sha, expectedCurrent string) error {
+	if err := validRepoRef(owner, repo, branch); err != nil {
+		return err
+	}
+	if branch == "" {
+		return errors.New("github: branch is required")
+	}
+	if !shaPattern.MatchString(sha) {
+		return errors.New("github: sha must be a 40-character commit sha")
+	}
+	if expectedCurrent != "" && !shaPattern.MatchString(expectedCurrent) {
+		return errors.New("github: expectedCurrent must be a 40-character commit sha or empty")
+	}
+
+	head, exists, err := c.branchHead(ctx, owner, repo, branch)
+	if err != nil {
+		return err
+	}
+	switch {
+	case exists && (expectedCurrent == "" || !strings.EqualFold(head, expectedCurrent)):
+		return ErrRemoteMoved
+	case !exists:
+		if err := c.requireRepo(ctx, owner, repo); err != nil {
+			return err
+		}
+		if expectedCurrent != "" {
+			return ErrRemoteMoved
+		}
+		return c.createRef(ctx, owner, repo, branch, sha)
+	}
+	if err := c.updateRef(ctx, owner, repo, branch, sha); err != nil {
+		return err
+	}
+	return nil
+}
+
+// BranchCommit returns the commit branch of owner/repo points to and its
+// message (the GitHub sync engine reads the Orbit-Commit trailer from it).
+// exists=false when the branch, or the whole repository for an empty one, has
+// no such ref. A 404 on the commit itself is an error: a ref without a
+// readable commit is not something the caller can act on.
+func (c *Client) BranchCommit(ctx context.Context, owner, repo, branch string) (sha, message string, exists bool, err error) {
+	if err := validRepoRef(owner, repo, branch); err != nil {
+		return "", "", false, err
+	}
+	if branch == "" {
+		return "", "", false, errors.New("github: branch is required")
+	}
+	sha, exists, err = c.branchHead(ctx, owner, repo, branch)
+	if err != nil || !exists {
+		return "", "", false, err
+	}
+	resp, body, err := c.doAuthenticated(ctx, http.MethodGet, gitAPI(owner, repo, "commits/"+url.PathEscape(sha)), nil)
+	if err != nil {
+		return "", "", false, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", false, fmt.Errorf("github: read commit: %w", apiStatusError(resp, body))
+	}
+	var parsed struct {
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return "", "", false, errors.New("github: read commit: unexpected response")
+	}
+	return sha, parsed.Message, true, nil
+}
+
+// SetDefaultBranch makes branch the default branch of owner/repo
+// (PATCH /repos/{owner}/{repo}). GitHub may refuse it while the branch does not
+// exist yet (an empty repository): that is an error, not a silent success, so
+// the caller decides whether it matters.
+func (c *Client) SetDefaultBranch(ctx context.Context, owner, repo, branch string) error {
+	if err := validRepoRef(owner, repo, branch); err != nil {
+		return err
+	}
+	if branch == "" {
+		return errors.New("github: branch is required")
+	}
+	reqBody, err := json.Marshal(map[string]string{"default_branch": branch})
+	if err != nil {
+		return fmt.Errorf("github: marshal default-branch request body: %w", err)
+	}
+	u := fmt.Sprintf("%s/repos/%s/%s", githubAPIBaseURL, url.PathEscape(owner), url.PathEscape(repo))
+	resp, body, err := c.doAuthenticated(ctx, http.MethodPatch, u, reqBody)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return nil
+	case http.StatusNotFound:
+		return fmt.Errorf("%w: %s/%s", ErrRepoNotFound, owner, repo)
+	default:
+		return fmt.Errorf("github: set default branch: %w", apiStatusError(resp, body))
+	}
 }

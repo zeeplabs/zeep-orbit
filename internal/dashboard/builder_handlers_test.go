@@ -803,6 +803,12 @@ func (e *bhEnv) seedGitHubTemplate(t *testing.T, enabled bool, tarball []byte) *
 	t.Helper()
 	ctx := context.Background()
 	seedInstalledGitHubConfig(t, e.pool, genTestKeyPEM(t))
+	// These tests are about the template download; the repository creation
+	// (T14) has its own tests, so the sync is off here and the GitHub mock
+	// only has to serve the tarball.
+	if _, err := e.pool.Exec(ctx, `UPDATE zeep_system.builder_settings SET github_sync = 'off' WHERE id = 1`); err != nil {
+		t.Fatalf("turn github sync off: %v", err)
+	}
 	tpl, err := CreateGitHubTemplate(ctx, e.pool, GitHubTemplateInput{
 		Name: "Acme", Description: "acme", GitHubOwner: "acme", GitHubRepo: "starter", Framework: "react", CreatedBy: e.super.ID,
 		RenderServiceType: "static_site", BuildCommand: "npm run build", PublishPath: "dist",

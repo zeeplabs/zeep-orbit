@@ -40,8 +40,30 @@ type bpubCommit struct {
 }
 
 type bpubRepo struct {
+	// head is the head of main (the only branch the first publish tests know).
 	head    string
 	commits []bpubCommit
+	// branches holds every other branch (orbit/work), by name.
+	branches map[string]string
+}
+
+// branchHead returns the head of a branch ("" when it does not exist).
+func (r *bpubRepo) branchHead(branch string) string {
+	if branch == "main" {
+		return r.head
+	}
+	return r.branches[branch]
+}
+
+func (r *bpubRepo) setBranch(branch, sha string) {
+	if branch == "main" {
+		r.head = sha
+		return
+	}
+	if r.branches == nil {
+		r.branches = map[string]string{}
+	}
+	r.branches[branch] = sha
 }
 
 type bpubGitHub struct {
@@ -58,12 +80,20 @@ type bpubGitHub struct {
 	nKey    int
 
 	// Switches.
-	failBlobs   bool // every blob answers 500 with a secret-looking message
-	emptyRepo   bool // blobs answer 409 "empty" until the Contents API bootstrap ran
-	bootstrap   map[string]bool
-	archived    []string
-	repoGate    chan struct{} // when set, creating a repository waits for it
-	repoGateHit chan struct{}
+	failBlobs      bool // every blob answers 500 with a secret-looking message
+	failRepoGet    bool // GET /repos/acme-org/{name} answers 500 with a secret-looking message
+	failRepoCreate bool // POST /orgs/acme-org/repos answers 500 with a secret-looking message
+	emptyRepo      bool // blobs answer 409 "empty" until the Contents API bootstrap ran
+	bootstrap      map[string]bool
+	archived       []string
+	// newRepoBranch is the default_branch a created repository reports ("" is
+	// main); defaultBranchSets records the PATCH calls that set one, and
+	// failSetDefault makes them answer 422 like GitHub does for an empty repository.
+	newRepoBranch     string
+	defaultBranchSets []string
+	failSetDefault    bool
+	repoGate          chan struct{} // when set, creating a repository waits for it
+	repoGateHit       chan struct{}
 	// onRefCreate runs when the branch ref is created (the last step of a first
 	// push), before the answer.
 	onRefCreate func()
@@ -160,15 +190,26 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 	case strings.Contains(p, "access_tokens"):
 		return bpubJSON(http.StatusCreated, `{"token":"tok","expires_at":"`+time.Now().Add(time.Hour).Format(time.RFC3339)+`"}`)
 
+	case isRepoCreate && g.failRepoCreate:
+		return bpubJSON(http.StatusInternalServerError, `{"message":"internal secret text from github"}`)
+
 	case isRepoCreate:
 		name, _ := body["name"].(string)
 		if g.taken[name] || g.repos[name] != nil {
 			return bpubJSON(http.StatusUnprocessableEntity, `{"message":"Repository creation failed.","errors":[{"message":"name already exists on this account"}]}`)
 		}
 		g.repos[name] = &bpubRepo{}
+		branch := g.newRepoBranch
+		if branch == "" {
+			branch = "main"
+		}
 		return bpubJSON(http.StatusCreated, fmt.Sprintf(
-			`{"name":%q,"full_name":"acme-org/%s","html_url":"https://github.com/acme-org/%s","clone_url":"https://github.com/acme-org/%s.git","default_branch":"main","private":true}`,
-			name, name, name, name))
+			`{"name":%q,"full_name":"acme-org/%s","html_url":"https://github.com/acme-org/%s","clone_url":"https://github.com/acme-org/%s.git","default_branch":%q,"private":true}`,
+			name, name, name, name, branch))
+	}
+
+	if g.failRepoGet && r.Method == http.MethodGet && strings.HasPrefix(p, "/repos/acme-org/") {
+		return bpubJSON(http.StatusInternalServerError, `{"message":"internal secret text from github"}`)
 	}
 
 	// /repos/acme-org/{repo}/...
@@ -185,6 +226,13 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 	switch {
 	case r.Method == http.MethodGet && tail == "":
 		return bpubJSON(http.StatusOK, fmt.Sprintf(`{"name":%q}`, name))
+
+	case r.Method == http.MethodPatch && tail == "" && body["default_branch"] != nil:
+		if g.failSetDefault {
+			return bpubJSON(http.StatusUnprocessableEntity, `{"message":"Cannot update default branch for an empty repository."}`)
+		}
+		g.defaultBranchSets = append(g.defaultBranchSets, fmt.Sprint(body["default_branch"]))
+		return bpubJSON(http.StatusOK, `{}`)
 
 	case r.Method == http.MethodPatch && tail == "":
 		g.archived = append(g.archived, name)
@@ -203,10 +251,20 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 		return bpubJSON(http.StatusCreated, fmt.Sprintf(`{"commit":{"sha":%q}}`, sha))
 
 	case r.Method == http.MethodGet && strings.HasPrefix(tail, "git/ref/"):
-		if repo.head == "" {
+		head := repo.branchHead(strings.TrimPrefix(tail, "git/ref/heads/"))
+		if head == "" {
 			return bpubJSON(http.StatusNotFound, `{"message":"Not Found"}`)
 		}
-		return bpubJSON(http.StatusOK, fmt.Sprintf(`{"object":{"sha":%q}}`, repo.head))
+		return bpubJSON(http.StatusOK, fmt.Sprintf(`{"object":{"sha":%q}}`, head))
+
+	case r.Method == http.MethodGet && strings.HasPrefix(tail, "git/commits/"):
+		want := strings.TrimPrefix(tail, "git/commits/")
+		for _, c := range repo.commits {
+			if c.sha == want {
+				return bpubJSON(http.StatusOK, fmt.Sprintf(`{"sha":%q,"message":%q,"tree":{"sha":%q}}`, c.sha, c.message, c.tree))
+			}
+		}
+		return bpubJSON(http.StatusNotFound, `{"message":"Not Found"}`)
 
 	case r.Method == http.MethodPost && tail == "git/blobs":
 		if g.failBlobs {
@@ -224,11 +282,33 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 	case r.Method == http.MethodPost && tail == "git/trees":
 		g.nTree++
 		sha := g.hex40("c", g.nTree)
-		var entries []bpubTreeEntry
+		// A base_tree keeps its entries; an entry with a null sha deletes one.
+		byPath := map[string]string{}
+		var order []string
+		if base, _ := body["base_tree"].(string); base != "" {
+			for _, e := range g.trees[base] {
+				byPath[e.path] = e.blob
+				order = append(order, e.path)
+			}
+		}
 		list, _ := body["tree"].([]any)
 		for _, it := range list {
 			m, _ := it.(map[string]any)
-			entries = append(entries, bpubTreeEntry{path: fmt.Sprint(m["path"]), blob: fmt.Sprint(m["sha"])})
+			path := fmt.Sprint(m["path"])
+			if _, seen := byPath[path]; !seen {
+				order = append(order, path)
+			}
+			if m["sha"] == nil {
+				delete(byPath, path)
+				continue
+			}
+			byPath[path] = fmt.Sprint(m["sha"])
+		}
+		var entries []bpubTreeEntry
+		for _, path := range order {
+			if blob, ok := byPath[path]; ok {
+				entries = append(entries, bpubTreeEntry{path: path, blob: blob})
+			}
 		}
 		g.trees[sha] = entries
 		return bpubJSON(http.StatusCreated, fmt.Sprintf(`{"sha":%q}`, sha))
@@ -248,14 +328,15 @@ func (g *bpubGitHub) roundTrip(r *http.Request) (*http.Response, error) {
 		return bpubJSON(http.StatusCreated, fmt.Sprintf(`{"sha":%q}`, sha))
 
 	case r.Method == http.MethodPost && tail == "git/refs":
-		if repo.head != "" && !g.emptyRepo {
+		branch := strings.TrimPrefix(fmt.Sprint(body["ref"]), "refs/heads/")
+		if repo.branchHead(branch) != "" && !(g.emptyRepo && branch == "main") {
 			return bpubJSON(http.StatusUnprocessableEntity, `{"message":"Reference already exists"}`)
 		}
-		repo.head = fmt.Sprint(body["sha"])
+		repo.setBranch(branch, fmt.Sprint(body["sha"]))
 		return bpubJSON(http.StatusCreated, `{}`)
 
 	case r.Method == http.MethodPatch && strings.HasPrefix(tail, "git/refs/"):
-		repo.head = fmt.Sprint(body["sha"])
+		repo.setBranch(strings.TrimPrefix(tail, "git/refs/heads/"), fmt.Sprint(body["sha"]))
 		return bpubJSON(http.StatusOK, `{}`)
 	}
 	return bpubJSON(http.StatusNotFound, `{"message":"unexpected request"}`)
@@ -308,6 +389,8 @@ type bpubRender struct {
 	created  []deploy.CreateServiceParams
 	createEr error
 	factEr   error
+	// onCreate runs when a service is created, before the answer.
+	onCreate func()
 }
 
 func (r *bpubRender) factory() DeployProviderFactory {
@@ -320,6 +403,9 @@ func (r *bpubRender) factory() DeployProviderFactory {
 }
 
 func (r *bpubRender) CreateService(_ context.Context, p deploy.CreateServiceParams) (deploy.ServiceInfo, error) {
+	if r.onCreate != nil {
+		r.onCreate()
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.created = append(r.created, p)
@@ -344,6 +430,9 @@ type bpubSandbox struct {
 	mu         sync.Mutex
 	archiveErr error
 	archives   int
+	// bySHA, when it has the commit, is the tree Archive returns for it (the
+	// plain fake returns the session's current files for every sha).
+	bySHA map[string]map[string]string
 }
 
 func (s *bpubSandbox) archiveCalls() int {
@@ -360,7 +449,31 @@ func (s *bpubSandbox) Archive(ctx context.Context, id, sha string) (io.ReadClose
 	if err != nil {
 		return nil, err
 	}
+	s.mu.Lock()
+	files, ok := s.bySHA[sha]
+	s.mu.Unlock()
+	if ok {
+		return bpubArchiveOf(files, sha), nil
+	}
 	return s.bhFakeSandbox.Archive(ctx, id, sha)
+}
+
+// bpubArchiveOf is a `git archive`-shaped tar of files at sha.
+func bpubArchiveOf(files map[string]string, sha string) io.ReadCloser {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	_ = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeXGlobalHeader, Name: "pax_global_header", PAXRecords: map[string]string{"comment": sha}})
+	names := make([]string, 0, len(files))
+	for n := range files {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		_ = tw.WriteHeader(&tar.Header{Typeflag: tar.TypeReg, Name: n, Mode: 0o644, Size: int64(len(files[n]))})
+		_, _ = tw.Write([]byte(files[n]))
+	}
+	_ = tw.Close()
+	return io.NopCloser(&buf)
 }
 
 // ---- environment ----
@@ -370,16 +483,27 @@ type bpubEnv struct {
 	gh     *bpubGitHub
 	render *bpubRender
 	sb     *bpubSandbox
+	// githubSync is whether the env sets builder_settings.github_sync = 'auto'
+	// for session(); see bpubGitHubSync.
+	githubSync bool
 }
 
 type bpubOption func(*bpubEnvConfig)
 
 type bpubEnvConfig struct {
 	noGitHub, noDeploy bool
+	githubSync         bool
 }
 
 func bpubNoGitHub() bpubOption { return func(c *bpubEnvConfig) { c.noGitHub = true } }
-func bpubNoDeploy() bpubOption { return func(c *bpubEnvConfig) { c.noDeploy = true } }
+
+// bpubGitHubSync sets builder_settings.github_sync = 'auto' (the default is off) for sessions made
+// through e.session(), so CreateSession creates the project's repository (T14).
+// session() turns it off otherwise: the publish tests exercise the legacy flow,
+// which creates the repository itself. Direct e.create calls always see the
+// setting as it is.
+func bpubGitHubSync() bpubOption { return func(c *bpubEnvConfig) { c.githubSync = true } }
+func bpubNoDeploy() bpubOption   { return func(c *bpubEnvConfig) { c.noDeploy = true } }
 
 func newBPubEnv(t *testing.T, opts ...bpubOption) *bpubEnv {
 	t.Helper()
@@ -390,6 +514,13 @@ func newBPubEnv(t *testing.T, opts ...bpubOption) *bpubEnv {
 	e := &bpubEnv{bhEnv: newBHEnv(t), gh: newBPubGitHub(), render: &bpubRender{}}
 	e.sb = &bpubSandbox{bhFakeSandbox: e.fake}
 	ctx := context.Background()
+	e.githubSync = cfg.githubSync
+	if cfg.githubSync {
+		if _, err := e.pool.Exec(ctx, `INSERT INTO zeep_system.builder_settings (id, github_sync) VALUES (1, 'auto')
+			ON CONFLICT (id) DO UPDATE SET github_sync = 'auto'`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if !cfg.noGitHub {
 		seedInstalledGitHubConfig(t, e.pool, genTestKeyPEM(t))
 		if err := UpdateGitHubInstallation(ctx, e.pool, 999, "acme-org", time.Now()); err != nil {
@@ -412,6 +543,11 @@ func newBPubEnv(t *testing.T, opts ...bpubOption) *bpubEnv {
 // the project files the builder would hold into the fake workspace.
 func (e *bpubEnv) session(t *testing.T) BuilderSessionView {
 	t.Helper()
+	if !e.githubSync {
+		if _, err := e.pool.Exec(context.Background(), `UPDATE zeep_system.builder_settings SET github_sync = 'off' WHERE id = 1`); err != nil {
+			t.Fatal(err)
+		}
+	}
 	s := e.createOK(t, e.owner, e.appA)
 	e.setFiles(s.ID, map[string]string{
 		"package.json":               `{"name":"my-app"}` + "\n",
@@ -1374,8 +1510,8 @@ func TestWriteTreeZipAndReadPublishTree_RejectUnsafeArchives(t *testing.T) {
 			}
 			fake := newBHFakeSandbox()
 			e := &BuilderHandler{sandbox: archiveOnlySandbox{Sandbox: fake, raw: raw}}
-			if _, err := e.readPublishTree(context.Background(), "s"); err == nil {
-				t.Error("readPublishTree accepted an unsafe archive")
+			if _, err := e.readTreeAt(context.Background(), "s", ""); err == nil {
+				t.Error("readTreeAt accepted an unsafe archive")
 			} else {
 				var te *publishTreeError
 				if !errors.As(err, &te) {
@@ -1403,7 +1539,7 @@ func TestReadPublishTree_KeepsTheExecutableBitAndSkipsExcluded(t *testing.T) {
 		tar.Header{Typeflag: tar.TypeDir, Name: "src/", Mode: 0o755},
 	)
 	h := &BuilderHandler{sandbox: archiveOnlySandbox{Sandbox: newBHFakeSandbox(), raw: raw}}
-	files, err := h.readPublishTree(context.Background(), "s")
+	files, err := h.readTreeAt(context.Background(), "s", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1417,10 +1553,48 @@ func TestReadPublishTree_KeepsTheExecutableBitAndSkipsExcluded(t *testing.T) {
 	}
 }
 
+// shaArchiveSandbox serves a different tree per requested commit ("" is HEAD)
+// and records the shas it was asked for.
+type shaArchiveSandbox struct {
+	sandbox.Sandbox
+	trees map[string][]byte
+	asked []string
+}
+
+func (s *shaArchiveSandbox) Archive(_ context.Context, _, sha string) (io.ReadCloser, error) {
+	s.asked = append(s.asked, sha)
+	raw, ok := s.trees[sha]
+	if !ok {
+		return nil, sandbox.ErrUnknownSession
+	}
+	return io.NopCloser(bytes.NewReader(raw)), nil
+}
+
+func TestReadTreeAt_ReadsANonHeadSha(t *testing.T) {
+	const old = "0123456789abcdef0123456789abcdef01234567"
+	sb := &shaArchiveSandbox{Sandbox: newBHFakeSandbox(), trees: map[string][]byte{
+		"":  bpubTar(t, tar.Header{Typeflag: tar.TypeReg, Name: "head.txt", Mode: 0o644}),
+		old: bpubTar(t, tar.Header{Typeflag: tar.TypeReg, Name: "old.txt", Mode: 0o644}),
+	}}
+	h := &BuilderHandler{sandbox: sb}
+
+	files, err := h.readTreeAt(context.Background(), "s", old)
+	if err != nil || len(files) != 1 || files[0].Path != "old.txt" {
+		t.Fatalf("at sha: files = %+v, err = %v", files, err)
+	}
+	files, err = h.readTreeAt(context.Background(), "s", "")
+	if err != nil || len(files) != 1 || files[0].Path != "head.txt" {
+		t.Fatalf("at HEAD: files = %+v, err = %v", files, err)
+	}
+	if len(sb.asked) != 2 || sb.asked[0] != old || sb.asked[1] != "" {
+		t.Errorf("shas asked = %q, want [%q \"\"]", sb.asked, old)
+	}
+}
+
 func TestReadPublishTree_EmptyTreeIsRefused(t *testing.T) {
 	raw := bpubTar(t, tar.Header{Typeflag: tar.TypeReg, Name: "node_modules/only.js", Mode: 0o644})
 	h := &BuilderHandler{sandbox: archiveOnlySandbox{Sandbox: newBHFakeSandbox(), raw: raw}}
-	if _, err := h.readPublishTree(context.Background(), "s"); err == nil {
+	if _, err := h.readTreeAt(context.Background(), "s", ""); err == nil {
 		t.Error("a tree with nothing publishable was accepted")
 	}
 }
@@ -1434,6 +1608,10 @@ func TestPublishAndZip_AgainstRealBuilderArchive(t *testing.T) {
 		Store: e.st, Sandbox: real, Logger: zap.NewNop(), PublicBaseURL: "https://orbit.test.example",
 		GitHubHTTPClient: e.gh.client(), DeployProviderFactory: e.render.factory(),
 	})
+	// Legacy publish flow: it creates the repository itself.
+	if _, err := e.pool.Exec(context.Background(), `UPDATE zeep_system.builder_settings SET github_sync = 'off' WHERE id = 1`); err != nil {
+		t.Fatal(err)
+	}
 	s := e.createOK(t, e.owner, e.appA)
 
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)

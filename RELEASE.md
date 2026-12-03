@@ -189,6 +189,38 @@ cd clients/php
 - [ ] PyPI: `pip install zeeplabs-orbit-client==0.1.0`
 - [ ] crates.io: `cargo search orbit-client`
 
+## Pre-releases (beta)
+
+A pre-release (`v1.12.0-beta.N`) is published under its own version and must never become `latest`. This is what was done for `v1.12.0-beta.1` to `beta.3`; follow it for the next beta of the same line.
+
+**Only betas, until the maintainer explicitly authorizes the stable release.** Do not tag `vX.Y.Z` (no `-`) and do not publish `latest` on your own.
+
+### Where the protections live
+
+`docker-publish.yml` has three guards, all keyed on a `-` in the tag name:
+
+- `flavor: latest=false`, so the metadata action never adds `latest` by itself;
+- the `latest` and `major.minor` image tags only when the tag has no `-` (`enable=${{ !contains(github.ref_name, '-') }}`);
+- the GitHub Release is created with `prerelease: ${{ contains(github.ref_name, '-') }}`, so it is never the repository's "latest" release (the dashboard's update banner reads `/releases/latest`).
+
+> **These guards exist only on the `release-vX.Y.Z` branch (commit `350ca7a` on `release-v1.12.0`).** `develop` and `main` do not have them (checked by diffing the workflow). Tagging a `-beta` from `develop` or `main` would therefore move the Docker `latest` and `major.minor` tags and the GitHub "latest release" to a beta. **Cut betas only from the release branch.** Changing the workflow is a CI change (higher risk, AGENTS.md section 8): get the maintainer's OK first.
+
+### Steps (as done for beta.3)
+
+1. Work on the long-lived release branch `release-vX.Y.Z` (here `release-v1.12.0`), not on `main`. Bring `develop` in with a merge: a branch `release-vX.Y.Z-beta.N` off the release branch, merge `origin/develop` into it, and open a PR into `release-vX.Y.Z` (beta.3: commit `f34d9b3`, PR #92, merged with a merge commit). Keep the release branch's own `docker-publish.yml`.
+2. On that branch, bump the version to `X.Y.Z-beta.N` in `charts/zeep-orbit/Chart.yaml` (`version` + `appVersion`) and `internal/dashboard/ui/package.json` (and `package-lock.json`).
+3. `CHANGELOG.md`: add a `## [X.Y.Z-beta.N] — date` section with only the entries that were not in an earlier beta of the line, and leave `## [Unreleased]` empty above it.
+4. `internal/dashboard/changelog.json`: add a bilingual entry (`{"en": ..., "pt-BR": ...}`, as in step 3 above) with `"version": "vX.Y.Z-beta.N"`.
+5. `.github/release-notes-vX.Y.Z-beta.N.md`: the release body. Beta notes start with the pre-release warning: published only under its own version, `latest`, `X.Y` and the GitHub "Latest release" stay on the previous stable, install by explicit version, and set `image.tag` explicitly (the chart's default `image.tag` is `latest`).
+6. Open the PR into the release branch, wait for CI, merge, then tag **the merge commit on the release branch** (beta.3: tag `v1.12.0-beta.3` is `4d7c236`, the merge of PR #92) and push the tag. `main` is not touched.
+7. The tag push runs `docker-publish.yml` as in step 7: the image is `ghcr.io/zeeplabs/zeep-orbit:X.Y.Z-beta.N` (and the builder images), and the GitHub Release is marked pre-release with the chart `.tgz` attached.
+
+### What a beta does not do
+
+- `docs.yml` runs only on pushes to `main`, so the Helm chart repository is **not** updated: install the chart `.tgz` attached to the GitHub Release.
+- The dashboard's update banner compares for equality with the latest stable, so a beta install shows "New version available" for the previous stable. Expected; the release notes say so.
+- Verify with `docker pull ghcr.io/zeeplabs/zeep-orbit:X.Y.Z-beta.N`, check the Release is flagged pre-release, and check that `latest` and `X.Y` on GHCR still point at the previous stable.
+
 ## Model catalog (when models or prices change)
 
 The OpenAI and Anthropic models of the AI builder and their list prices live in `internal/agent/catalog/models.go` and reach installations only through a release.
@@ -214,3 +246,4 @@ The OpenAI and Anthropic models of the AI builder and their list prices live in 
 - [ ] Helm install works (`helm repo update && helm install zeeplabs/zeep-orbit`)
 - [ ] SDK clients published, if changed (TS / Go / Python / Rust / Java / PHP)
 - [ ] Model catalog checked against the providers' pricing pages, if this release changes it
+- [ ] A pre-release was cut from the release branch (never from `develop` or `main`) and `latest` was not moved (see Pre-releases)

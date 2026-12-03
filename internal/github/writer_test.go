@@ -540,3 +540,355 @@ func TestCreateEmptyRepo_RejectsInvalidNamesWithoutRequest(t *testing.T) {
 		t.Error("invalid input must not reach GitHub")
 	}
 }
+
+// incrementalRoute wraps happyRoute with the base commit read CommitIncremental
+// needs (GET git/commits/{head} -> baseTreeSHA) and a repository lookup.
+const baseTreeSHA = "4444444444444444444444444444444444444444"
+
+func incrementalRoute(refHead string, refUpdateStatus int, repoStatus int) func(recordedReq) (int, string) {
+	base := happyRoute(refHead, refUpdateStatus, 0)
+	return func(r recordedReq) (int, string) {
+		switch {
+		case r.Method == http.MethodGet && strings.Contains(r.Path, "/git/commits/"):
+			return http.StatusOK, fmt.Sprintf(`{"tree":{"sha":%q}}`, baseTreeSHA)
+		case r.Method == http.MethodGet && strings.HasSuffix(r.Path, "/repos/acme/my-app"):
+			return repoStatus, `{}`
+		}
+		return base(r)
+	}
+}
+
+func TestRepoExists_StatusMapping(t *testing.T) {
+	cases := []struct {
+		name    string
+		status  int
+		rate    bool
+		want    bool
+		wantErr error
+		anyErr  bool
+	}{
+		{name: "found", status: http.StatusOK, want: true},
+		{name: "missing", status: http.StatusNotFound, want: false},
+		{name: "rate limited 403", status: http.StatusForbidden, rate: true, wantErr: ErrRateLimited},
+		{name: "rate limited 429", status: http.StatusTooManyRequests, rate: true, wantErr: ErrRateLimited},
+		{name: "permission 403", status: http.StatusForbidden, anyErr: true},
+		{name: "server error", status: http.StatusInternalServerError, anyErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+				resp := mockJSONResponse(tc.status, `{"message":"secret-detail"}`)
+				if tc.rate {
+					resp.Header.Set("X-RateLimit-Remaining", "0")
+					resp.Header.Set("X-RateLimit-Reset", "1900000000")
+				}
+				return resp, nil
+			})
+			got, err := c.RepoExists(context.Background(), "acme", "my-app")
+			if tc.wantErr != nil && !errors.Is(err, tc.wantErr) {
+				t.Fatalf("error = %v, want %v", err, tc.wantErr)
+			}
+			if tc.anyErr && err == nil {
+				t.Fatal("expected an error")
+			}
+			if !tc.anyErr && tc.wantErr == nil && err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if err != nil && strings.Contains(err.Error(), "secret-detail") {
+				t.Errorf("error leaks the response body: %v", err)
+			}
+			if got != tc.want {
+				t.Errorf("exists = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCommitIncremental_OnlyChangedFilesAndDeletionsAreSent(t *testing.T) {
+	gh := &fakeGitHub{route: incrementalRoute(headSHA, 0, http.StatusOK)}
+	changes := ChangeSet{
+		Upserts: []TreeFile{
+			{Path: "src/app.ts", Content: []byte("new")},
+			{Path: "bin/run.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
+		},
+		Deleted: []string{"old/gone.txt"},
+	}
+	sha, err := gh.client(t).CommitIncremental(context.Background(), "acme", "my-app", "main", changes, "turn 3", "abc123", headSHA)
+	if err != nil {
+		t.Fatalf("CommitIncremental: %v", err)
+	}
+	if sha != commitSHA {
+		t.Errorf("sha = %q", sha)
+	}
+	if n := gh.count(http.MethodPost, "/git/blobs"); n != 2 {
+		t.Errorf("blob requests = %d, want 2 (only changed files)", n)
+	}
+
+	tree := gh.first(http.MethodPost, "/git/trees")
+	if tree.Body["base_tree"] != baseTreeSHA {
+		t.Errorf("base_tree = %v, want %s", tree.Body["base_tree"], baseTreeSHA)
+	}
+	entries := tree.Body["tree"].([]any)
+	if len(entries) != 3 {
+		t.Fatalf("tree entries = %d, want 3", len(entries))
+	}
+	modes := map[string]string{}
+	var deleted map[string]any
+	for _, e := range entries {
+		m := e.(map[string]any)
+		modes[m["path"].(string)] = m["mode"].(string)
+		if m["path"] == "old/gone.txt" {
+			deleted = m
+		}
+	}
+	if modes["bin/run.sh"] != fileModeExecutable || modes["src/app.ts"] != fileModeRegular {
+		t.Errorf("modes = %v", modes)
+	}
+	if v, present := deleted["sha"]; !present || v != nil {
+		t.Errorf("deleted entry must carry sha:null, got %v (present=%v)", v, present)
+	}
+
+	commit := gh.first(http.MethodPost, "/git/commits")
+	parents := commit.Body["parents"].([]any)
+	if len(parents) != 1 || parents[0] != headSHA {
+		t.Errorf("parents = %v, want [%s]", parents, headSHA)
+	}
+	msg := commit.Body["message"].(string)
+	if !strings.HasPrefix(msg, "turn 3") || !strings.HasSuffix(msg, "\n\nOrbit-Commit: abc123") {
+		t.Errorf("message = %q, want subject plus Orbit-Commit trailer at the end", msg)
+	}
+	ref := gh.first(http.MethodPatch, "/git/refs/")
+	if ref == nil || ref.Body["force"] != false || ref.Body["sha"] != commitSHA {
+		t.Errorf("ref update = %+v, want force:false to the new commit", ref)
+	}
+}
+
+func TestCommitIncremental_DeletionsOnlyUploadNoBlobs(t *testing.T) {
+	gh := &fakeGitHub{route: incrementalRoute(headSHA, 0, http.StatusOK)}
+	_, err := gh.client(t).CommitIncremental(context.Background(), "acme", "my-app", "main",
+		ChangeSet{Deleted: []string{"a.txt"}}, "rm", "abc", headSHA)
+	if err != nil {
+		t.Fatalf("CommitIncremental: %v", err)
+	}
+	if n := gh.count(http.MethodPost, "/git/blobs"); n != 0 {
+		t.Errorf("blob requests = %d, want 0", n)
+	}
+}
+
+func TestCommitIncremental_RemoteMovedWritesNothing(t *testing.T) {
+	changes := ChangeSet{Upserts: []TreeFile{{Path: "a.txt", Content: []byte("x")}}}
+
+	moved := &fakeGitHub{route: incrementalRoute(otherSHA, 0, http.StatusOK)}
+	if _, err := moved.client(t).CommitIncremental(context.Background(), "acme", "my-app", "main", changes, "m", "abc", headSHA); !errors.Is(err, ErrRemoteMoved) {
+		t.Errorf("head differs: error = %v, want ErrRemoteMoved", err)
+	}
+	if moved.writes() != 0 {
+		t.Errorf("writes = %d, want 0", moved.writes())
+	}
+
+	gone := &fakeGitHub{route: incrementalRoute("", 0, http.StatusOK)}
+	if _, err := gone.client(t).CommitIncremental(context.Background(), "acme", "my-app", "main", changes, "m", "abc", headSHA); !errors.Is(err, ErrRemoteMoved) {
+		t.Errorf("branch gone: error = %v, want ErrRemoteMoved", err)
+	}
+	if gone.writes() != 0 {
+		t.Errorf("writes = %d, want 0", gone.writes())
+	}
+
+	// The head moves after the check: GitHub refuses the non-fast-forward.
+	race := &fakeGitHub{route: incrementalRoute(headSHA, http.StatusUnprocessableEntity, http.StatusOK)}
+	if _, err := race.client(t).CommitIncremental(context.Background(), "acme", "my-app", "main", changes, "m", "abc", headSHA); !errors.Is(err, ErrRemoteMoved) {
+		t.Errorf("ref race: error = %v, want ErrRemoteMoved", err)
+	}
+}
+
+func TestCommitIncremental_MissingRepositoryAndErrorMapping(t *testing.T) {
+	changes := ChangeSet{Upserts: []TreeFile{{Path: "a.txt", Content: []byte("x")}}}
+
+	missing := &fakeGitHub{route: incrementalRoute("", 0, http.StatusNotFound)}
+	_, err := missing.client(t).CommitIncremental(context.Background(), "acme", "my-app", "main", changes, "m", "abc", headSHA)
+	if !errors.Is(err, ErrRepoNotFound) || errors.Is(err, ErrRemoteMoved) {
+		t.Errorf("error = %v, want ErrRepoNotFound", err)
+	}
+	if missing.writes() != 0 {
+		t.Error("no writes expected")
+	}
+
+	limited := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "/git/ref/") {
+			return mockJSONResponse(http.StatusOK, fmt.Sprintf(`{"object":{"sha":%q}}`, headSHA)), nil
+		}
+		resp := mockJSONResponse(http.StatusForbidden, `{"message":"API rate limit exceeded"}`)
+		resp.Header.Set("X-RateLimit-Remaining", "0")
+		resp.Header.Set("X-RateLimit-Reset", "1900000000")
+		return resp, nil
+	})
+	if _, err := limited.CommitIncremental(context.Background(), "acme", "my-app", "main", changes, "m", "abc", headSHA); !errors.Is(err, ErrRateLimited) {
+		t.Errorf("error = %v, want ErrRateLimited", err)
+	}
+
+	denied := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+		if strings.Contains(req.URL.Path, "/git/ref/") {
+			return mockJSONResponse(http.StatusOK, fmt.Sprintf(`{"object":{"sha":%q}}`, headSHA)), nil
+		}
+		return mockJSONResponse(http.StatusForbidden, `{"message":"Resource not accessible secret-detail"}`), nil
+	})
+	_, err = denied.CommitIncremental(context.Background(), "acme", "my-app", "main", changes, "m", "abc", headSHA)
+	if err == nil || strings.Contains(err.Error(), "secret-detail") {
+		t.Errorf("permission error must exist and not leak the body: %v", err)
+	}
+}
+
+func TestCommitIncremental_RejectsInvalidInputWithoutRequests(t *testing.T) {
+	ok := ChangeSet{Upserts: []TreeFile{{Path: "a.txt", Content: []byte("x")}}}
+	cases := []struct {
+		name    string
+		changes ChangeSet
+		msg     string
+		local   string
+		head    string
+	}{
+		{"empty change set", ChangeSet{}, "m", "abc", headSHA},
+		{"bad head", ok, "m", "abc", "nope"},
+		{"empty head", ok, "m", "abc", ""},
+		{"empty message", ok, " ", "abc", headSHA},
+		{"empty local sha", ok, "m", "", headSHA},
+		{"multiline local sha", ok, "m", "a\nb", headSHA},
+		{"traversal path", ChangeSet{Upserts: []TreeFile{{Path: "../x"}}}, "m", "abc", headSHA},
+		{"bad deleted path", ChangeSet{Deleted: []string{".git/config"}}, "m", "abc", headSHA},
+		{"changed and deleted", ChangeSet{Upserts: ok.Upserts, Deleted: []string{"a.txt"}}, "m", "abc", headSHA},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gh := &fakeGitHub{route: incrementalRoute(headSHA, 0, http.StatusOK)}
+			if _, err := gh.client(t).CommitIncremental(context.Background(), "acme", "my-app", "main", tc.changes, tc.msg, tc.local, tc.head); err == nil {
+				t.Fatal("expected an error")
+			}
+			if len(gh.reqs) != 0 {
+				t.Errorf("requests = %d, want 0", len(gh.reqs))
+			}
+		})
+	}
+}
+
+func TestFastForwardRef(t *testing.T) {
+	ctx := context.Background()
+
+	t.Run("moves when current equals expected", func(t *testing.T) {
+		gh := &fakeGitHub{route: incrementalRoute(headSHA, 0, http.StatusOK)}
+		if err := gh.client(t).FastForwardRef(ctx, "acme", "my-app", "main", commitSHA, headSHA); err != nil {
+			t.Fatalf("FastForwardRef: %v", err)
+		}
+		ref := gh.first(http.MethodPatch, "/git/refs/heads/main")
+		if ref == nil || ref.Body["force"] != false || ref.Body["sha"] != commitSHA {
+			t.Errorf("ref update = %+v, want force:false to %s", ref, commitSHA)
+		}
+	})
+
+	t.Run("different head writes nothing", func(t *testing.T) {
+		gh := &fakeGitHub{route: incrementalRoute(otherSHA, 0, http.StatusOK)}
+		if err := gh.client(t).FastForwardRef(ctx, "acme", "my-app", "main", commitSHA, headSHA); !errors.Is(err, ErrRemoteMoved) {
+			t.Errorf("error = %v, want ErrRemoteMoved", err)
+		}
+		if gh.writes() != 0 {
+			t.Errorf("writes = %d, want 0", gh.writes())
+		}
+	})
+
+	t.Run("non fast forward maps to remote moved", func(t *testing.T) {
+		gh := &fakeGitHub{route: incrementalRoute(headSHA, http.StatusUnprocessableEntity, http.StatusOK)}
+		if err := gh.client(t).FastForwardRef(ctx, "acme", "my-app", "main", commitSHA, headSHA); !errors.Is(err, ErrRemoteMoved) {
+			t.Errorf("error = %v, want ErrRemoteMoved", err)
+		}
+		if n := gh.count(http.MethodPatch, "/git/refs/"); n != 1 {
+			t.Errorf("ref updates = %d, want exactly 1 (never retried or forced)", n)
+		}
+	})
+
+	t.Run("creates the ref when expected is empty and branch absent", func(t *testing.T) {
+		gh := &fakeGitHub{route: incrementalRoute("", 0, http.StatusOK)}
+		if err := gh.client(t).FastForwardRef(ctx, "acme", "my-app", "main", commitSHA, ""); err != nil {
+			t.Fatalf("FastForwardRef: %v", err)
+		}
+		created := gh.first(http.MethodPost, "/git/refs")
+		if created == nil || created.Body["ref"] != "refs/heads/main" || created.Body["sha"] != commitSHA {
+			t.Errorf("create ref = %+v", created)
+		}
+	})
+
+	t.Run("empty expected but branch exists", func(t *testing.T) {
+		gh := &fakeGitHub{route: incrementalRoute(headSHA, 0, http.StatusOK)}
+		if err := gh.client(t).FastForwardRef(ctx, "acme", "my-app", "main", commitSHA, ""); !errors.Is(err, ErrRemoteMoved) {
+			t.Errorf("error = %v, want ErrRemoteMoved", err)
+		}
+		if gh.writes() != 0 {
+			t.Errorf("writes = %d, want 0", gh.writes())
+		}
+	})
+
+	t.Run("branch vanished", func(t *testing.T) {
+		gh := &fakeGitHub{route: incrementalRoute("", 0, http.StatusOK)}
+		if err := gh.client(t).FastForwardRef(ctx, "acme", "my-app", "main", commitSHA, headSHA); !errors.Is(err, ErrRemoteMoved) {
+			t.Errorf("error = %v, want ErrRemoteMoved", err)
+		}
+	})
+
+	t.Run("missing repository", func(t *testing.T) {
+		gh := &fakeGitHub{route: incrementalRoute("", 0, http.StatusNotFound)}
+		err := gh.client(t).FastForwardRef(ctx, "acme", "my-app", "main", commitSHA, headSHA)
+		if !errors.Is(err, ErrRepoNotFound) {
+			t.Errorf("error = %v, want ErrRepoNotFound", err)
+		}
+		if gh.writes() != 0 {
+			t.Errorf("writes = %d, want 0", gh.writes())
+		}
+	})
+
+	t.Run("invalid input", func(t *testing.T) {
+		gh := &fakeGitHub{route: incrementalRoute(headSHA, 0, http.StatusOK)}
+		c := gh.client(t)
+		if err := c.FastForwardRef(ctx, "acme", "my-app", "main", "bad", headSHA); err == nil {
+			t.Error("bad sha must fail")
+		}
+		if err := c.FastForwardRef(ctx, "acme", "my-app", "main", commitSHA, "bad"); err == nil {
+			t.Error("bad expectedCurrent must fail")
+		}
+		if err := c.FastForwardRef(ctx, "acme", "my-app", "", commitSHA, headSHA); err == nil {
+			t.Error("empty branch must fail")
+		}
+		if len(gh.reqs) != 0 {
+			t.Errorf("requests = %d, want 0", len(gh.reqs))
+		}
+	})
+}
+
+func TestErrPermission_On403WithoutRateLimit(t *testing.T) {
+	cases := []struct {
+		name   string
+		status int
+		rate   bool
+		want   bool
+	}{
+		{"403 permission", http.StatusForbidden, false, true},
+		{"403 rate limited", http.StatusForbidden, true, false},
+		{"500", http.StatusInternalServerError, false, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newTestClient(t, func(req *http.Request) (*http.Response, error) {
+				resp := mockJSONResponse(tc.status, `{"message":"secret-detail"}`)
+				if tc.rate {
+					resp.Header.Set("X-RateLimit-Remaining", "0")
+					resp.Header.Set("X-RateLimit-Reset", "1900000000")
+				}
+				return resp, nil
+			})
+			_, err := c.RepoExists(context.Background(), "acme", "my-app")
+			if got := errors.Is(err, ErrPermission); got != tc.want {
+				t.Fatalf("errors.Is(ErrPermission) = %v, want %v (err=%v)", got, tc.want, err)
+			}
+			if tc.want && !strings.Contains(err.Error(), "lacks permission for this repository") {
+				t.Errorf("message changed: %q", err.Error())
+			}
+		})
+	}
+}

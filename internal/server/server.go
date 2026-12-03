@@ -23,6 +23,8 @@ import (
 	"github.com/zeeplabs/zeep-orbit/internal/dashboard"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
 	"github.com/zeeplabs/zeep-orbit/internal/docs"
+	"github.com/zeeplabs/zeep-orbit/internal/github"
+	"github.com/zeeplabs/zeep-orbit/internal/githubsync"
 	"github.com/zeeplabs/zeep-orbit/internal/mcpserver"
 	"github.com/zeeplabs/zeep-orbit/internal/registry"
 )
@@ -47,6 +49,9 @@ var (
 
 func init() {
 	prometheus.MustRegister(httpRequestsTotal, httpRequestDuration, activeApps)
+	// GitHub sync of the AI builder (ai-builder-github-sync T20).
+	prometheus.MustRegister(githubsync.Collectors()...)
+	prometheus.MustRegister(github.Collectors()...)
 }
 
 // Server wraps the http.Server and its dependencies.
@@ -447,6 +452,11 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 		r.With(dashboard.RequireAuth(pool)).Delete("/api/builder/skills/{name}", dashH.DeleteBuilderSkillConfig)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/templates", githubTemplatesH.ListBuilderTemplates)
 		r.With(dashboard.RequireAuth(pool)).Patch("/api/github/templates/{id}/builder", githubTemplatesH.SetBuilderEnabled)
+		// Repository name step (ai-builder-github-sync GHS-01/03): each call can
+		// cost a GitHub API request, so it shares the AI limiter, keyed by user.
+		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Get("/api/builder/github/repo-name", builderH.RepoName)
+		// Sync status for the wizard (GHS-07): database reads only, no GitHub call.
+		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/github/status", builderH.GitHubStatus)
 		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Post("/api/builder/sessions", builderH.CreateSession)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/sessions", builderH.ListSessions)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/sessions/{id}", builderH.GetSession)
@@ -467,6 +477,12 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/sessions/{id}/brief/versions/{v}", builderH.GetBriefVersion)
 		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Post("/api/builder/sessions/{id}/preview-token", builderH.MintPreviewToken)
 		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Post("/api/builder/sessions/{id}/publish", builderH.Publish)
+		// Repository actions (ai-builder-github-sync T15): creating costs GitHub calls, so
+		// it shares the AI limiter. So does the retry: it resets state and pokes the runner,
+		// but a diverged repository makes it read GitHub (2 to 4 requests) before it answers,
+		// from the installation quota the runner shares.
+		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Post("/api/builder/sessions/{id}/repo", builderH.CreateRepo)
+		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Post("/api/builder/sessions/{id}/repo/sync", builderH.RetryRepoSync)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/builder/sessions/{id}/download.zip", builderH.DownloadZip)
 		// Preview: deliberately NOT behind RequireAuth. The iframe is a
 		// sandboxed opaque origin that cannot carry the dashboard cookie; the

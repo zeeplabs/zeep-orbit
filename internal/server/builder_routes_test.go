@@ -48,6 +48,8 @@ var builderSessionRoutes = []builderRoute{
 	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/turns/" + bTurn + "/reject"},
 	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/preview-token"},
 	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/publish"},
+	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/repo"},
+	{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/repo/sync"},
 	{http.MethodGet, "/dashboard/api/builder/sessions/" + bSID + "/download.zip"},
 }
 
@@ -58,6 +60,8 @@ var builderConfigRoutes = []builderRoute{
 	{http.MethodPut, "/dashboard/api/builder/prompt"},
 	{http.MethodGet, "/dashboard/api/builder/prompt/versions"},
 	{http.MethodGet, "/dashboard/api/builder/templates"},
+	{http.MethodGet, "/dashboard/api/builder/github/repo-name?title=x"},
+	{http.MethodGet, "/dashboard/api/builder/github/status"},
 	{http.MethodPatch, "/dashboard/api/github/templates/" + bSID + "/builder"},
 }
 
@@ -399,3 +403,54 @@ func TestLogMiddleware_BuilderPathsNeverLogBodiesOrPreviewToken(t *testing.T) {
 }
 
 func zapNop() *zap.Logger { return zap.NewNop() }
+
+// The repo-name route can cost a GitHub request per call, so it shares the AI
+// limiter (30/min per user) with the other builder mutations: the 31st call in
+// the minute is a 429, answered before the handler runs.
+func TestServerBuilderRepoNameRoute_RateLimited(t *testing.T) {
+	pool, cookie, _ := builderRoutesTestPool(t)
+	s, err := New(registry.New(), pool, 0, WithBuilder(dashboard.BuilderHandlerConfig{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Router())
+	defer ts.Close()
+
+	rt := builderRoute{http.MethodGet, "/dashboard/api/builder/github/repo-name?title=Minha+Loja"}
+	for i := 1; i <= 30; i++ {
+		code, body := doReq(t, ts.URL, rt, cookie)
+		// The handler is not wired here, and repo-name needs a configured
+		// builder like the other builder routes (it can ask GitHub about private
+		// repository names): 503 from the handler, and the limiter still counts.
+		if code != http.StatusServiceUnavailable {
+			t.Fatalf("call %d: %d %s, want 503 (builder not configured)", i, code, body)
+		}
+	}
+	if code, body := doReq(t, ts.URL, rt, cookie); code != http.StatusTooManyRequests {
+		t.Fatalf("call 31: %d %s, want 429", code, body)
+	}
+}
+
+// The repository sync retry reads GitHub when the repository is diverged, so it
+// shares the AI limiter too: the 31st call in the minute is a 429, answered
+// before the handler runs.
+func TestServerBuilderRepoSyncRoute_RateLimited(t *testing.T) {
+	pool, cookie, _ := builderRoutesTestPool(t)
+	s, err := New(registry.New(), pool, 0, WithBuilder(dashboard.BuilderHandlerConfig{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Router())
+	defer ts.Close()
+
+	rt := builderRoute{http.MethodPost, "/dashboard/api/builder/sessions/" + bSID + "/repo/sync"}
+	for i := 1; i <= 30; i++ {
+		// Whatever the handler answers for a session it does not have, the limiter counts it.
+		if code, body := doReq(t, ts.URL, rt, cookie); code == http.StatusTooManyRequests {
+			t.Fatalf("call %d: 429 %s, want the handler to answer", i, body)
+		}
+	}
+	if code, body := doReq(t, ts.URL, rt, cookie); code != http.StatusTooManyRequests {
+		t.Fatalf("call 31: %d %s, want 429", code, body)
+	}
+}
