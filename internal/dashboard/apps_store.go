@@ -42,6 +42,16 @@ type AppRow struct {
 	CanWrite bool `json:"can_write,omitempty"`
 }
 
+// EndUserAuthEnabled reports whether the app has any end-user login on: email/password or a login
+// provider such as Google. _auth_users and the owner_id foreign key that restricted access
+// (rls owner/enabled/policy) needs exist for every one of them (EnsureAuthTables runs when a
+// provider is enabled, see anyProviderEnabled), so this, not AuthEmailEnabled alone, is the right
+// condition for "this app can use restricted access". An app that only uses Google login has
+// AuthEmailEnabled == false and was wrongly refused.
+func (a *AppRow) EndUserAuthEnabled() bool {
+	return a.AuthEmailEnabled || anyProviderEnabled(a.AuthProviders)
+}
+
 // RedactSecrets strips every credential AppRow can carry before it's ever
 // serialized to a caller — the dashboard REST API (ListApps/GetApp
 // handlers) and the MCP tool orbit_list_apps both hand a *AppRow straight

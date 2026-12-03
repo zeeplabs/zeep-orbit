@@ -120,7 +120,7 @@ interface TableCardProps {
   appId: string;
   table: TableDef;
   otherTables: TableDef[];
-  authEmailEnabled: boolean;
+  endUserAuthEnabled: boolean;
   draftRlsHint?: string;
   locked: boolean;
   startInEdit: boolean;
@@ -138,7 +138,7 @@ export default function TableCard({
   appId,
   table,
   otherTables,
-  authEmailEnabled,
+  endUserAuthEnabled,
   draftRlsHint,
   locked,
   startInEdit,
@@ -337,14 +337,14 @@ export default function TableCard({
             </SelectItem>
             <SelectItem
               value="enabled"
-              disabled={!authEmailEnabled}
+              disabled={!endUserAuthEnabled}
               className="text-[12px] focus:bg-[var(--hover-surface)] focus:text-[var(--text-primary)]"
             >
               {t("appForm.tableRestricted")}
             </SelectItem>
             <SelectItem
               value="policy"
-              disabled={!authEmailEnabled}
+              disabled={!endUserAuthEnabled}
               className="text-[12px] focus:bg-[var(--hover-surface)] focus:text-[var(--text-primary)]"
             >
               {t("appForm.tablePolicy")}
@@ -352,7 +352,7 @@ export default function TableCard({
           </SelectContent>
         </Select>
       </div>
-      {!authEmailEnabled && (
+      {!endUserAuthEnabled && (
         <p className="px-4 text-[12px] text-[var(--text-secondary)]">
           {t("tableCard.restrictedHint")}
         </p>
@@ -371,7 +371,7 @@ export default function TableCard({
           columns={columns}
           indexes={indexes}
           otherTables={otherTables}
-          authEmailEnabled={authEmailEnabled}
+          endUserAuthEnabled={endUserAuthEnabled}
           isDraft={isDraft}
           table={table}
           deleting={deleting}
@@ -417,7 +417,7 @@ export default function TableCard({
               columns={columns}
               indexes={indexes}
               otherTables={otherTables}
-              authEmailEnabled={authEmailEnabled}
+              endUserAuthEnabled={endUserAuthEnabled}
               isDraft={isDraft}
               table={table}
               deleting={deleting}
@@ -479,7 +479,7 @@ function SchemaEditor({
   columns,
   indexes,
   otherTables,
-  authEmailEnabled,
+  endUserAuthEnabled,
   isDraft,
   table,
   deleting,
@@ -507,7 +507,7 @@ function SchemaEditor({
   columns: ColumnDef[];
   indexes: IndexDef[];
   otherTables: TableDef[];
-  authEmailEnabled: boolean;
+  endUserAuthEnabled: boolean;
   isDraft: boolean;
   table: TableDef;
   deleting: boolean;
@@ -720,7 +720,7 @@ function SchemaEditor({
                   <button
                     type="button"
                     title={t("tableCard.referenceFk")}
-                    disabled={otherTables.length === 0 && !(authEmailEnabled && col.type === "uuid")}
+                    disabled={otherTables.length === 0 && !(endUserAuthEnabled && col.type === "uuid")}
                     onClick={() =>
                       updateColumn(
                         ci,
@@ -728,7 +728,7 @@ function SchemaEditor({
                           ? { references: null }
                           : {
                               references: {
-                                table: otherTables[0]?.name ?? (authEmailEnabled && col.type === "uuid" ? AUTH_USERS_TABLE : ""),
+                                table: otherTables[0]?.name ?? (endUserAuthEnabled && col.type === "uuid" ? AUTH_USERS_TABLE : ""),
                                 column: "id",
                                 on_delete: "no_action",
                               },
@@ -740,7 +740,7 @@ function SchemaEditor({
                       col.references
                         ? "border-[var(--primary)]/40 bg-[var(--primary)]/10 text-[var(--primary)]"
                         : "border-[var(--border)] bg-transparent text-[var(--text-secondary)]",
-                      otherTables.length === 0 && !(authEmailEnabled && col.type === "uuid") && "opacity-30 cursor-not-allowed",
+                      otherTables.length === 0 && !(endUserAuthEnabled && col.type === "uuid") && "opacity-30 cursor-not-allowed",
                     )}
                   >
                     <Icon name="link" size={12} />
@@ -773,7 +773,7 @@ function SchemaEditor({
                       <SelectValue placeholder={t("tableCard.tablePlaceholder")} />
                     </SelectTrigger>
                     <SelectContent className="bg-[var(--surface-raised)] border-[var(--border)] text-[var(--text-primary)]">
-                      {authEmailEnabled && col.type === "uuid" && (
+                      {endUserAuthEnabled && col.type === "uuid" && (
                         <SelectItem value={AUTH_USERS_TABLE} className="text-[12px] focus:bg-[var(--hover-surface)] focus:text-[var(--text-primary)]">
                           {AUTH_USERS_TABLE}
                         </SelectItem>

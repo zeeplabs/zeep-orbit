@@ -165,7 +165,7 @@ func TestBuilderPlanValidate_Accepts(t *testing.T) {
 				t.Fatalf("parse: %v", err)
 			}
 			authEmail := !strings.Contains(name, "auth toggled")
-			if err := plan.Validate(bplExisting(), authEmail, false); err != nil {
+			if err := plan.Validate(bplExisting(), authEmail, false, false); err != nil {
 				t.Fatalf("validate: %v", err)
 			}
 		})
@@ -225,7 +225,7 @@ func TestBuilderPlanValidate_Rejects(t *testing.T) {
 			if err != nil {
 				t.Fatalf("parse: %v", err)
 			}
-			msg := toolMsg(t, plan.Validate(bplExisting(), true, false))
+			msg := toolMsg(t, plan.Validate(bplExisting(), true, false, false))
 			if !strings.Contains(msg, tc.want) {
 				t.Errorf("error %q does not mention %q", msg, tc.want)
 			}
@@ -238,7 +238,7 @@ func TestBuilderPlanValidate_RestrictedModeNeedsEmailAuth(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg := toolMsg(t, plan.Validate(bplExisting(), false, false))
+	msg := toolMsg(t, plan.Validate(bplExisting(), false, false, false))
 	if !strings.Contains(msg, "toggle_auth") {
 		t.Errorf("the error must tell the model to enable email auth first: %q", msg)
 	}
@@ -251,18 +251,18 @@ func TestBuilderPlanValidate_RequireRLSDefault(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg := toolMsg(t, public.Validate(bplExisting(), true, true))
+	msg := toolMsg(t, public.Validate(bplExisting(), true, false, true))
 	if !strings.Contains(msg, "restricted by default") || !strings.Contains(msg, "operations[0]") {
 		t.Errorf("error = %q", msg)
 	}
-	if err := public.Validate(bplExisting(), false, true); err != nil {
+	if err := public.Validate(bplExisting(), false, false, true); err != nil {
 		t.Errorf("without email auth the default does not apply: %v", err)
 	}
 	owner, err := ParseBuilderPlan(json.RawMessage(bplPlan("x", bplTable("a", "owner", "r"), bplMode("a", "owner"))))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := owner.Validate(bplExisting(), true, true); err != nil {
+	if err := owner.Validate(bplExisting(), true, false, true); err != nil {
 		t.Errorf("owner under the default: %v", err)
 	}
 }
@@ -313,7 +313,7 @@ func TestBuilderPlanValidate_DoesNotModifyTheTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = plan.Validate(tables, true, false)
+	_ = plan.Validate(tables, true, false, false)
 	after, _ := json.Marshal(tables)
 	if !reflect.DeepEqual(before, after) {
 		t.Errorf("Validate changed its input:\n%s\n%s", before, after)
@@ -383,5 +383,39 @@ func TestBuilderTools_ProposeBackendPlan_OwnerLostAccess(t *testing.T) {
 	_, err := e.plan(t, bplPlan("x", bplTable("notes", "public", "r")))
 	if msg := toolMsg(t, err); !strings.Contains(msg, "no longer has access") {
 		t.Errorf("error = %q", msg)
+	}
+}
+
+// An app that only uses Google login has the email flag off but can use restricted access: the
+// plan validation must not ask the model to turn on email just to make a table restricted.
+func TestBuilderPlanValidate_RestrictedModeAllowedWithAProviderLoginOnly(t *testing.T) {
+	plan, err := ParseBuilderPlan(json.RawMessage(bplPlan("x", bplTable("a", "owner", "r"), bplMode("a", "owner"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// email off, a provider (Google) on.
+	if err := plan.Validate(bplExisting(), false, true, false); err != nil {
+		t.Fatalf("restricted access must be accepted when a login provider is on: %v", err)
+	}
+	// the same plan with neither is still refused, and says what to do.
+	msg := toolMsg(t, plan.Validate(bplExisting(), false, false, false))
+	if !strings.Contains(msg, "toggle_auth") {
+		t.Errorf("the refusal must still point at toggle_auth: %q", msg)
+	}
+}
+
+// Turning email off in a plan does not turn the Google login off.
+func TestBuilderPlanValidate_ToggleEmailOffKeepsTheProviderLogin(t *testing.T) {
+	plan, err := ParseBuilderPlan(json.RawMessage(bplPlan("x",
+		`{"kind":"toggle_auth","toggle_auth":{"email_enabled":false}}`,
+		bplTable("a", "owner", "r"), bplMode("a", "owner"))))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Validate(bplExisting(), true, true, false); err != nil {
+		t.Fatalf("a provider login stays on after the email toggle: %v", err)
+	}
+	if err := plan.Validate(bplExisting(), true, false, false); err == nil {
+		t.Fatal("with no provider, turning email off before a restricted table must be refused")
 	}
 }
