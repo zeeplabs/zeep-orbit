@@ -7,9 +7,9 @@ import {
   AppRole,
   useAddAppMember,
   useAppMembers,
+  useAppMemberCandidates,
   useRemoveAppMember,
   useUpdateAppMember,
-  useUsers,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -59,17 +59,14 @@ function AppRoleBadge({ role }: { role: AppRole }) {
 }
 
 /**
- * Derives a sensible display name for a user (email always, plus name
- * if available). Used in tables and dialogs to make the "who is this?"
- * question cheap.
+ * Who a member is, from what the members endpoint returns (name and email of the user). It does not
+ * look the user up in GET /users: that route is superadmin-only, so for an app admin who is not a
+ * superadmin the lookup failed and the list showed a bare user id. Falls back to the email, then to
+ * the id, for a user the server could not resolve.
  */
-function useUserMap() {
-  const { data: users } = useUsers();
-  return useMemo(() => {
-    const m = new Map<string, { email: string; name: string }>();
-    (users ?? []).forEach((u) => m.set(u.id, { email: u.email, name: u.name || u.email }));
-    return m;
-  }, [users]);
+export function memberIdentity(m: Pick<AppMember, "user_id" | "user_name" | "user_email">): { name: string; email: string } {
+  const email = m.user_email ?? "";
+  return { name: m.user_name || email || m.user_id, email };
 }
 
 interface AddMemberDrawerProps {
@@ -82,13 +79,15 @@ interface AddMemberDrawerProps {
 
 function AddMemberDrawer({ open, onClose, appId, axis, memberIds }: AddMemberDrawerProps) {
   const { t } = useTranslation();
-  const { data: users } = useUsers();
+  // Candidates come from the app's own route, so an app admin who is not a superadmin gets the
+  // same list a superadmin does (GET /users is superadmin-only). Fetched only while the drawer is open.
+  const { data: candidatesResp, isLoading: candidatesLoading } = useAppMemberCandidates(appId, axis, open);
   const addMember = useAddAppMember(appId, axis);
   const [selectedUserId, setSelectedUserId] = useState("");
   const [role, setRole] = useState<AppRole>("editor");
   const [error, setError] = useState("");
 
-  const candidates = (users ?? []).filter((u) => !memberIds.has(u.id));
+  const candidates = (candidatesResp?.candidates ?? []).filter((u) => !memberIds.has(u.id));
 
   function reset() {
     setSelectedUserId("");
@@ -155,7 +154,7 @@ function AddMemberDrawer({ open, onClose, appId, axis, memberIds }: AddMemberDra
             <SelectContent>
               {candidates.length === 0 ? (
                 <SelectItem value="__none__" disabled>
-                  {t("appMembers.noCandidates")}
+                  {candidatesLoading ? t("app.loading") : t("appMembers.noCandidates")}
                 </SelectItem>
               ) : (
                 candidates.map((u) => (
@@ -287,7 +286,6 @@ export function AppMembersList({ appId, axis }: AppMembersListProps) {
   const { t } = useTranslation();
   const { data: membersResp, isLoading, error } = useAppMembers(appId, axis);
   const removeMember = useRemoveAppMember(appId, axis);
-  const userMap = useUserMap();
 
   const [showAdd, setShowAdd] = useState(false);
   const [changeTarget, setChangeTarget] = useState<AppMember | null>(null);
@@ -337,9 +335,7 @@ export function AppMembersList({ appId, axis }: AppMembersListProps) {
       key: "user",
       header: t("appMembers.colUser"),
       render: (m) => {
-        const u = userMap.get(m.user_id);
-        const name = u?.name ?? m.user_id;
-        const email = u?.email ?? "";
+        const { name, email } = memberIdentity(m);
         return (
           <div className="flex items-center gap-2.5">
             <div
@@ -451,7 +447,7 @@ export function AppMembersList({ appId, axis }: AppMembersListProps) {
           appId={appId}
           axis={axis}
           member={changeTarget}
-          displayName={userMap.get(changeTarget.user_id)?.name ?? userMap.get(changeTarget.user_id)?.email ?? changeTarget.user_id}
+          displayName={memberIdentity(changeTarget).name}
         />
       )}
 
@@ -461,7 +457,7 @@ export function AppMembersList({ appId, axis }: AppMembersListProps) {
         message={
           <Trans
             i18nKey="appMembers.removeDesc"
-            values={{ name: removeTarget ? (userMap.get(removeTarget.user_id)?.name ?? userMap.get(removeTarget.user_id)?.email ?? removeTarget.user_id) : "" }}
+            values={{ name: removeTarget ? memberIdentity(removeTarget).name : "" }}
           />
         }
         confirmLabel={removeMember.isPending ? t("appMembers.removing") : t("appMembers.removeConfirm")}
