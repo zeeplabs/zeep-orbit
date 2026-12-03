@@ -26,8 +26,10 @@ export function recentSessions(sessions: BuilderSession[], limit = RECENT_LIMIT)
  */
 export function SimpleSidebar({ footer, collapsed = false }: { footer: ReactNode; collapsed?: boolean }) {
   const { t } = useTranslation()
-  const sessions = useBuilderSessions().data ?? []
-  const recents = recentSessions(sessions)
+  const query = useBuilderSessions()
+  const recents = recentSessions(query.data ?? [])
+  // Empty only once the list has loaded: while it loads (or fails) the section stays blank.
+  const empty = query.isSuccess && recents.length === 0
 
   if (collapsed) return <CollapsedSidebar recents={recents} footer={footer} />
 
@@ -50,6 +52,7 @@ export function SimpleSidebar({ footer, collapsed = false }: { footer: ReactNode
         <span className="mb-1 px-3 text-[12px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
           {t('nav.simple.recents')}
         </span>
+        {empty && <RecentsEmpty />}
         <ul className="m-0 flex min-h-0 flex-1 list-none flex-col gap-0.5 overflow-y-auto p-0 soft-scroll">
           {recents.map((s) => (
             <li key={s.id}>
@@ -67,6 +70,20 @@ export function SimpleSidebar({ footer, collapsed = false }: { footer: ReactNode
 
       {footer}
     </aside>
+  )
+}
+
+/** Placeholder of "Recent" for a user with no projects yet. */
+export function RecentsEmpty() {
+  const { t } = useTranslation()
+  return (
+    <div
+      className="mx-1 mt-1 flex flex-col gap-1 rounded-[10px] border border-dashed border-[var(--border)] px-3 py-3"
+      data-testid="recents-empty"
+    >
+      <span className="text-[13px] font-medium text-[var(--text-secondary)]">{t('nav.simple.recentsEmpty')}</span>
+      <span className="text-[12px] leading-snug text-[var(--text-tertiary)]">{t('nav.simple.recentsEmptyHint')}</span>
+    </div>
   )
 }
 

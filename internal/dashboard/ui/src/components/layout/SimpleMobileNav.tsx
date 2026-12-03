@@ -5,7 +5,7 @@ import * as DialogPrimitive from '@radix-ui/react-dialog'
 import { Icon } from '@/components/ui/icon'
 import { Dialog, DialogTrigger, DialogPortal, DialogOverlay, DialogTitle } from '@/components/ui/dialog'
 import { useBuilderSessions } from '@/lib/api'
-import { recentSessions } from './SimpleSidebar'
+import { RecentsEmpty, recentSessions } from './SimpleSidebar'
 import { SidebarFooter } from './SidebarFooter'
 
 interface SimpleMobileNavProps {
@@ -38,7 +38,9 @@ export function SimpleMobileNav({
   // Password and logout open their own dialog: run them after the sheet has
   // closed so the focus returned to "More" does not fight the new dialog.
   const pendingAction = useRef<(() => void) | null>(null)
-  const recents = recentSessions(useBuilderSessions().data ?? [])
+  const sessionsQuery = useBuilderSessions()
+  const recents = recentSessions(sessionsQuery.data ?? [])
+  const recentsEmpty = sessionsQuery.isSuccess && recents.length === 0
 
   const closeThen = (action: () => void) => {
     pendingAction.current = action
@@ -113,6 +115,15 @@ export function SimpleMobileNav({
             <Icon name="add" size={18} />
             {t('nav.simple.newProject')}
           </Link>
+
+          {recentsEmpty && (
+            <nav aria-label={t('nav.simple.recents')} className="flex flex-col gap-0.5">
+              <span className="mb-1 px-3 text-[12px] font-semibold uppercase tracking-wider text-[var(--text-tertiary)]">
+                {t('nav.simple.recents')}
+              </span>
+              <RecentsEmpty />
+            </nav>
+          )}
 
           {recents.length > 0 && (
             <nav aria-label={t('nav.simple.recents')} className="flex flex-col gap-0.5">

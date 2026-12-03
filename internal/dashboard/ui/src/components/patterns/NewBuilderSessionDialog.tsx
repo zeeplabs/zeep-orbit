@@ -20,7 +20,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { RepoNameStep, useRepoNameCheck } from '@/components/patterns/RepoNameStep'
 import {
+  useBuilderGitHubStatus,
+  useBuilderRepoName,
   useBuilderTemplates,
   useCreateBuilderSession,
   type AppDef,
@@ -98,6 +101,15 @@ function NewBuilderSessionForm({ apps, create, onCancel, onCreated }: FormProps)
   const [title, setTitle] = useState('')
   const [submitted, setSubmitted] = useState(false)
 
+  // Repository step (ai-builder-github-sync): only when new projects get a repository. While the
+  // status loads the button waits; if it cannot be read the dialog behaves as before and the
+  // server decides.
+  const githubStatus = useBuilderGitHubStatus()
+  const eligible = githubStatus.data?.eligible === true
+  const [step, setStep] = useState<'details' | 'repo'>('details')
+  // null = untouched: the field follows the suggestion of the current title.
+  const [repoName, setRepoName] = useState<string | null>(null)
+
   // First template (the API lists the default one first) is preselected until the user picks another.
   const selectedTemplateKey =
     templateChoice && templates.some((tpl) => templateKey(tpl) === templateChoice)
@@ -111,19 +123,43 @@ function NewBuilderSessionForm({ apps, create, onCancel, onCreated }: FormProps)
   const templateMissing = !selectedTemplateKey
   const noApps = existing && apps.length === 0
   const pending = create.isPending
+  const trimmedTitle = title.trim()
+
+  const onRepoStep = step === 'repo' && eligible
+  // The title the server will use, so the suggestion matches the repository the project gets.
+  const suggestionTitle = trimmedTitle || (existing ? (apps.find((app) => app.id === appId)?.name ?? '') : '')
+  const suggestionQuery = useBuilderRepoName('title', suggestionTitle, onRepoStep)
+  const suggestion = suggestionQuery.data?.suggestion ?? ''
+  const effectiveRepoName = repoName ?? suggestion
+  const repoCheck = useRepoNameCheck(
+    effectiveRepoName,
+    onRepoStep,
+    suggestionQuery.data?.available === undefined
+      ? undefined
+      : { name: suggestion, available: suggestionQuery.data.available },
+  )
+  const repoBlocked = repoCheck.state === 'blocked' || repoCheck.state === 'empty'
+  const repoWaiting = suggestionQuery.isLoading && repoName === null
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault()
     setSubmitted(true)
     if (appMissing || templateMissing || pending) return
 
-    const trimmedTitle = title.trim()
+    // First submit of an eligible project only moves to the repository step: nothing is sent.
+    if (eligible && step === 'details') {
+      setStep('repo')
+      return
+    }
+    if (onRepoStep && (repoBlocked || repoWaiting || repoCheck.state === 'checking')) return
+
     create.mutate(
       {
         backend: existing ? { mode: 'existing', app_id: appId } : { mode: 'new' },
         // Absent template_id selects the built-in default template.
         ...(selectedTemplateKey !== DEFAULT_TEMPLATE_KEY ? { template_id: selectedTemplateKey } : {}),
         ...(trimmedTitle ? { title: trimmedTitle } : {}),
+        ...(onRepoStep && effectiveRepoName.trim() ? { github_repo_name: effectiveRepoName.trim() } : {}),
         locale: i18n.language,
       },
       {
@@ -138,6 +174,19 @@ function NewBuilderSessionForm({ apps, create, onCancel, onCreated }: FormProps)
 
   return (
     <form onSubmit={handleSubmit} noValidate className="flex flex-col gap-4">
+      {onRepoStep && (
+        <RepoNameStep
+          org={githubStatus.data?.org ?? ''}
+          value={effectiveRepoName}
+          onChange={setRepoName}
+          check={repoCheck}
+          disabled={pending}
+          loadingSuggestion={repoWaiting}
+        />
+      )}
+
+      {!onRepoStep && (
+      <>
       {/* Backend choice */}
       <fieldset className="flex flex-col gap-2" disabled={pending}>
         <legend className="mb-1 text-[13px] font-medium text-[var(--text-primary)]">
@@ -278,13 +327,37 @@ function NewBuilderSessionForm({ apps, create, onCancel, onCreated }: FormProps)
         </p>
       </div>
 
+      </>
+      )}
+
       <DialogFooter>
-        <Button type="button" variant="outline" onClick={onCancel} disabled={pending}>
-          {t('builder.newSession.cancel')}
-        </Button>
-        <Button type="submit" disabled={pending || noApps || templatesQuery.isLoading || templatesQuery.isError} className="gap-2">
+        {onRepoStep ? (
+          <Button type="button" variant="outline" onClick={() => setStep('details')} disabled={pending}>
+            {t('builder.newSession.repo.back')}
+          </Button>
+        ) : (
+          <Button type="button" variant="outline" onClick={onCancel} disabled={pending}>
+            {t('builder.newSession.cancel')}
+          </Button>
+        )}
+        <Button
+          type="submit"
+          disabled={
+            pending ||
+            noApps ||
+            templatesQuery.isLoading ||
+            templatesQuery.isError ||
+            (!onRepoStep && githubStatus.isLoading) ||
+            (onRepoStep && (repoBlocked || repoWaiting || repoCheck.state === 'checking'))
+          }
+          className="gap-2"
+        >
           {pending && <Icon name="progress_activity" size={16} className="animate-spin" />}
-          {pending ? t('builder.newSession.submitting') : t('builder.newSession.submit')}
+          {pending
+            ? t('builder.newSession.submitting')
+            : eligible && !onRepoStep
+              ? t('builder.newSession.repo.continue')
+              : t('builder.newSession.submit')}
         </Button>
       </DialogFooter>
     </form>
