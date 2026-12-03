@@ -1,5 +1,6 @@
-import { describe, test, expect, vi } from 'vitest'
+import { describe, test, expect, vi, beforeAll } from 'vitest'
 import { render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import type { AppMember } from '@/lib/api'
 import { memberIdentity, AppMembersList } from './AppMembersList'
 
@@ -12,11 +13,18 @@ const members: AppMember[] = [
   { id: 'm3', user_id: '3f1c0000-aaaa-bbbb-cccc-000000000003', role: 'viewer', created_at: '2026-01-03' },
 ]
 
+let candidates: { id: string; name?: string; email: string }[] = []
+const candidatesEnabled: boolean[] = []
+
+// useUsers (GET /users, superadmin-only) is deliberately NOT mocked: the real hook needs a
+// QueryClientProvider this test does not mount, so any use of it here fails the test.
 vi.mock('@/lib/api', async (orig) => ({
   ...(await orig<typeof import('@/lib/api')>()),
   useAppMembers: () => ({ data: { members }, isLoading: false, error: null }),
-  // What a non-superadmin gets from GET /users: a 403, so no data.
-  useUsers: () => ({ data: undefined, isLoading: false, error: new Error('forbidden') }),
+  useAppMemberCandidates: (_appId: string, _axis: string, enabled: boolean) => {
+    candidatesEnabled.push(enabled)
+    return { data: enabled ? { candidates } : undefined, isLoading: false }
+  },
   useAddAppMember: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useUpdateAppMember: () => ({ mutateAsync: vi.fn(), isPending: false }),
   useRemoveAppMember: () => ({ mutateAsync: vi.fn(), isPending: false }),
@@ -29,6 +37,57 @@ describe('memberIdentity', () => {
   test('a member without a name shows the email, and one the server could not resolve shows the id', () => {
     expect(memberIdentity(members[1])).toEqual({ name: 'bruno@acme.com', email: 'bruno@acme.com' })
     expect(memberIdentity(members[2])).toEqual({ name: members[2].user_id, email: '' })
+  })
+})
+
+// jsdom lacks the pointer-capture and scroll APIs the Radix Select calls when it opens.
+beforeAll(() => {
+  const proto = Element.prototype as unknown as Record<string, unknown>
+  proto.hasPointerCapture ??= () => false
+  proto.setPointerCapture ??= () => {}
+  proto.releasePointerCapture ??= () => {}
+  proto.scrollIntoView ??= () => {}
+})
+
+describe('Add member drawer', () => {
+  test('lists the candidates of the app route, for an app admin who is not a superadmin', async () => {
+    candidates = [
+      { id: 'u-carla', name: 'Carla Dias', email: 'carla@acme.com' },
+      { id: 'u-davi', email: 'davi@acme.com' },
+    ]
+    candidatesEnabled.length = 0
+    render(<AppMembersList appId="app-1" axis="backend" />)
+    // Not fetched while the drawer is closed.
+    expect(candidatesEnabled.every((e) => e === false)).toBe(true)
+
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /add member|adicionar membro/i }))
+    expect(candidatesEnabled).toContain(true)
+    await user.click(screen.getByRole('combobox', { name: /user|usuário/i }))
+    expect(await screen.findByRole('option', { name: 'Carla Dias (carla@acme.com)' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'davi@acme.com' })).toBeInTheDocument()
+  })
+
+  test('a user who is already a member is not offered', async () => {
+    candidates = [
+      { id: members[0].user_id, name: 'Ana Souza', email: 'ana@acme.com' },
+      { id: 'u-carla', name: 'Carla Dias', email: 'carla@acme.com' },
+    ]
+    render(<AppMembersList appId="app-1" axis="backend" />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /add member|adicionar membro/i }))
+    await user.click(screen.getByRole('combobox', { name: /user|usuário/i }))
+    expect(await screen.findByRole('option', { name: 'Carla Dias (carla@acme.com)' })).toBeInTheDocument()
+    expect(screen.queryByRole('option', { name: 'Ana Souza (ana@acme.com)' })).not.toBeInTheDocument()
+  })
+
+  test('with nobody left to add, it says so', async () => {
+    candidates = []
+    render(<AppMembersList appId="app-1" axis="backend" />)
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /add member|adicionar membro/i }))
+    await user.click(screen.getByRole('combobox', { name: /user|usuário/i }))
+    expect(await screen.findByText(/already members of this app/i)).toBeInTheDocument()
   })
 })
 

@@ -7,9 +7,9 @@ import {
   AppRole,
   useAddAppMember,
   useAppMembers,
+  useAppMemberCandidates,
   useRemoveAppMember,
   useUpdateAppMember,
-  useUsers,
 } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -79,13 +79,15 @@ interface AddMemberDrawerProps {
 
 function AddMemberDrawer({ open, onClose, appId, axis, memberIds }: AddMemberDrawerProps) {
   const { t } = useTranslation();
-  const { data: users } = useUsers();
+  // Candidates come from the app's own route, so an app admin who is not a superadmin gets the
+  // same list a superadmin does (GET /users is superadmin-only). Fetched only while the drawer is open.
+  const { data: candidatesResp, isLoading: candidatesLoading } = useAppMemberCandidates(appId, axis, open);
   const addMember = useAddAppMember(appId, axis);
   const [selectedUserId, setSelectedUserId] = useState("");
   const [role, setRole] = useState<AppRole>("editor");
   const [error, setError] = useState("");
 
-  const candidates = (users ?? []).filter((u) => !memberIds.has(u.id));
+  const candidates = (candidatesResp?.candidates ?? []).filter((u) => !memberIds.has(u.id));
 
   function reset() {
     setSelectedUserId("");
@@ -152,7 +154,7 @@ function AddMemberDrawer({ open, onClose, appId, axis, memberIds }: AddMemberDra
             <SelectContent>
               {candidates.length === 0 ? (
                 <SelectItem value="__none__" disabled>
-                  {t("appMembers.noCandidates")}
+                  {candidatesLoading ? t("app.loading") : t("appMembers.noCandidates")}
                 </SelectItem>
               ) : (
                 candidates.map((u) => (
