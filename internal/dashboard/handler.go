@@ -132,12 +132,13 @@ func validateAppInput(name string) error {
 
 // resolveTableRLS applies the global "require RLS by default" setting: when a
 // create request omits the access level and the setting is on AND the app has
-// email auth (required for owner-scoped RLS), the table defaults to Restricted
-// ("enabled"). An explicit access level from the client is always respected,
-// and without email auth an omitted level stays Public (empty) — forcing
-// Restricted there would fail provisioning (owner_id FK needs _auth_users).
-func resolveTableRLS(requested string, requireRLSDefault, authEmailEnabled bool) string {
-	if requested == "" && requireRLSDefault && authEmailEnabled {
+// an end-user login on (email/password or a provider such as Google; required
+// for owner-scoped RLS), the table defaults to Restricted ("enabled"). An
+// explicit access level from the client is always respected, and without an
+// end-user login an omitted level stays Public (empty) — forcing Restricted
+// there would fail provisioning (owner_id FK needs _auth_users).
+func resolveTableRLS(requested string, requireRLSDefault, endUserAuth bool) string {
+	if requested == "" && requireRLSDefault && endUserAuth {
 		return "enabled"
 	}
 	return requested
@@ -147,7 +148,7 @@ func resolveTableRLS(requested string, requireRLSDefault, authEmailEnabled bool)
 // DDL: safe identifiers, known column types, no duplicate name against the
 // app's other tables (otherTables — exclude the table being updated, if any),
 // no duplicate column name within the table, and the RLS×auth rule.
-func validateTableInput(t AppTableRow, authEmailEnabled bool, otherTables []AppTableRow) error {
+func validateTableInput(t AppTableRow, endUserAuth bool, otherTables []AppTableRow) error {
 	if !identRe.MatchString(t.Name) {
 		return errors.New("table name must be lowercase letters, digits, or underscores (max 63), starting with a letter")
 	}
@@ -161,11 +162,12 @@ func validateTableInput(t AppTableRow, authEmailEnabled bool, otherTables []AppT
 		return errors.New("table " + t.Name + " has an invalid rls value: " + t.RLS + " (must be one of \"\", \"owner\", \"enabled\", \"policy\")")
 	}
 
-	// owner_id FK points at "_auth_users", which the provisioner only
-	// creates when email auth is on — restricted access without it is a
-	// guaranteed provisioning failure, not a soft misconfiguration.
-	if config.HasOwnerColumn(t.RLS) && !authEmailEnabled {
-		return errors.New("table " + t.Name + " uses restricted access (RLS), which requires 'Email Authentication' to be enabled for this app")
+	// owner_id FK points at "_auth_users", which is created when any end-user
+	// login is on (email/password or a provider such as Google) — restricted
+	// access without one is a guaranteed provisioning failure, not a soft
+	// misconfiguration.
+	if config.HasOwnerColumn(t.RLS) && !endUserAuth {
+		return errors.New("table " + t.Name + " uses restricted access (RLS), which requires an end-user login (email/password or a provider such as Google) to be enabled for this app")
 	}
 
 	seenColumns := make(map[string]bool, len(t.Columns))
@@ -1263,10 +1265,10 @@ func (h *Handler) CreateAppTableForUser(ctx context.Context, user *DashboardUser
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", errLoadSystemConfigFailed, err)
 	}
-	body.RLS = resolveTableRLS(body.RLS, sysCfg.RequireRLSDefault, app.AuthEmailEnabled)
+	body.RLS = resolveTableRLS(body.RLS, sysCfg.RequireRLSDefault, app.EndUserAuthEnabled())
 
 	table := AppTableRow{Name: body.Name, RLS: body.RLS, Columns: body.Columns, Indexes: body.Indexes}
-	if err := validateTableInput(table, app.AuthEmailEnabled, app.Tables); err != nil {
+	if err := validateTableInput(table, app.EndUserAuthEnabled(), app.Tables); err != nil {
 		return nil, &ValidationError{msg: err.Error()}
 	}
 
@@ -1436,7 +1438,7 @@ func (h *Handler) UpdateAppTable(w http.ResponseWriter, r *http.Request) {
 	}
 
 	table := AppTableRow{Name: existingTable.Name, RLS: body.RLS, Columns: body.Columns, Indexes: body.Indexes}
-	if err := validateTableInput(table, app.AuthEmailEnabled, otherTables); err != nil {
+	if err := validateTableInput(table, app.EndUserAuthEnabled(), otherTables); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
@@ -1520,9 +1522,9 @@ func (h *Handler) UpdateTableRLSModeForUser(ctx context.Context, user *Dashboard
 			tableName, rlsMode,
 		)}
 	}
-	if config.HasOwnerColumn(rlsMode) && !app.AuthEmailEnabled {
+	if config.HasOwnerColumn(rlsMode) && !app.EndUserAuthEnabled() {
 		return nil, &ValidationError{msg: fmt.Sprintf(
-			"table %s uses restricted access (RLS), which requires 'Email Authentication' to be enabled for this app",
+			"table %s uses restricted access (RLS), which requires an end-user login (email/password or a provider such as Google) to be enabled for this app",
 			tableName,
 		)}
 	}
@@ -1663,7 +1665,7 @@ func (h *Handler) AddTableColumnForUser(ctx context.Context, user *DashboardUser
 	}
 
 	table := AppTableRow{Name: existingTable.Name, RLS: existingTable.RLS, Columns: mergedColumns, Indexes: existingTable.Indexes}
-	if err := validateTableInput(table, app.AuthEmailEnabled, otherTables); err != nil {
+	if err := validateTableInput(table, app.EndUserAuthEnabled(), otherTables); err != nil {
 		return nil, &ValidationError{msg: err.Error()}
 	}
 
@@ -1734,7 +1736,7 @@ func (h *Handler) AddTableIndexForUser(ctx context.Context, user *DashboardUser,
 	}
 
 	table := AppTableRow{Name: existingTable.Name, RLS: existingTable.RLS, Columns: existingTable.Columns, Indexes: mergedIndexes}
-	if err := validateTableInput(table, app.AuthEmailEnabled, otherTables); err != nil {
+	if err := validateTableInput(table, app.EndUserAuthEnabled(), otherTables); err != nil {
 		return nil, &ValidationError{msg: err.Error()}
 	}
 
@@ -1819,7 +1821,7 @@ func (h *Handler) AddColumnForeignKeyForUser(ctx context.Context, user *Dashboar
 	}
 
 	table := AppTableRow{Name: existingTable.Name, RLS: existingTable.RLS, Columns: mergedColumns, Indexes: existingTable.Indexes}
-	if err := validateTableInput(table, app.AuthEmailEnabled, otherTables); err != nil {
+	if err := validateTableInput(table, app.EndUserAuthEnabled(), otherTables); err != nil {
 		return nil, &ValidationError{msg: err.Error()}
 	}
 
