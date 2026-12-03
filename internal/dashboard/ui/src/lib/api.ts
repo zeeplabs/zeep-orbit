@@ -1139,6 +1139,9 @@ export interface AppMember {
   user_id: string
   role: AppRole
   created_at: string
+  /** Name and email of the member, filled by the list endpoint (empty on add/update responses). */
+  user_name?: string
+  user_email?: string
 }
 
 export interface AppMemberListResponse {
