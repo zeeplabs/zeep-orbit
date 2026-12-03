@@ -103,6 +103,9 @@ interface RepoActionsProps {
  * - Create a new repository: a diverged repository whose divergence was found on the very first
  *   push (no recorded head). Nothing can be compared there, so the sync can never resume; the old
  *   repository stays on GitHub untouched and the project gets a new one.
+ * - Create a new repository (also): a repository that was deleted on GitHub (failed, `repo_not_found`).
+ *   The server asks GitHub again before it drops Orbit's row; the project is filled again from its
+ *   own history.
  * - Retry sync: a repository that exists on GitHub and whose sync failed.
  * - Check and resume sync: a diverged repository with a recorded head. The server only reads
  *   GitHub: it resumes the sync if `orbit/work` is back where Orbit left it, otherwise it answers
@@ -120,7 +123,9 @@ export function RepoActions({ sessionId, title, repo, archived, published }: Rep
 
   const noRepository = !repo || (repo.state === 'failed' && repo.html_url === '')
   const divergedFirstPush = repo?.state === 'diverged' && repo.remote_sha === ''
-  const canCreate = (noRepository || divergedFirstPush) && !published && status.data?.eligible === true
+  const goneRepo = repo?.state === 'failed' && repo.html_url !== '' && repo.reason === 'repo_not_found'
+  const replacing = divergedFirstPush ? 'diverged' : goneRepo ? 'gone' : null
+  const canCreate = (noRepository || replacing !== null) && !published && status.data?.eligible === true
   const canResume = repo?.state === 'diverged' && repo.remote_sha !== '' && repo.html_url !== ''
   const canRetry = (repo?.state === 'failed' && repo.html_url !== '') || canResume
   if (!canCreate && !canRetry) return null
@@ -140,7 +145,7 @@ export function RepoActions({ sessionId, title, repo, archived, published }: Rep
   }
 
   let label = 'builder.page.repo.action.retry'
-  if (canCreate) label = divergedFirstPush ? 'builder.page.repo.action.createNew' : 'builder.page.repo.action.create'
+  if (canCreate) label = replacing !== null ? 'builder.page.repo.action.createNew' : 'builder.page.repo.action.create'
   else if (canResume) label = 'builder.page.repo.action.resume'
   if (retry.isPending) label = 'builder.page.repo.action.retrying'
 
@@ -169,7 +174,7 @@ export function RepoActions({ sessionId, title, repo, archived, published }: Rep
           org={status.data?.org ?? ''}
           title={title}
           recordedName={recordedName}
-          replacing={divergedFirstPush}
+          replacing={replacing}
           pending={create.isPending}
           errorText={create.error ? t(actionErrorKey(create.error)) : ''}
           onSubmit={(name) =>

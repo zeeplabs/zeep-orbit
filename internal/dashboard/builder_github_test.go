@@ -6,6 +6,7 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -105,14 +106,27 @@ func TestRepoName_TitleSuggestion(t *testing.T) {
 		}
 	}
 
-	// The suggestion is deterministic and not changed by a taken name.
+	// A taken slug moves the suggestion to the first free numbered variant, the name the
+	// server would pick for this title, so the dialog never opens on a name that is taken.
 	e.gh.repos["gestao-de-pedidos"] = &bpubRepo{}
 	got := e.repoNameOK(t, "title="+url.QueryEscape("Gestão de Pedidos"))
+	if got.Suggestion == nil || *got.Suggestion != "gestao-de-pedidos-2" {
+		t.Errorf("taken: suggestion = %v, want gestao-de-pedidos-2", got.Suggestion)
+	}
+	if got.Available == nil || !*got.Available {
+		t.Errorf("taken: available = %v, want true", got.Available)
+	}
+
+	// Every variant taken: the plain slug comes back, reported as not available.
+	for i := 2; i <= repoNameSuffixTries+1; i++ {
+		e.gh.repos[fmt.Sprintf("gestao-de-pedidos-%d", i)] = &bpubRepo{}
+	}
+	got = e.repoNameOK(t, "title="+url.QueryEscape("Gestão de Pedidos"))
 	if got.Suggestion == nil || *got.Suggestion != "gestao-de-pedidos" {
-		t.Errorf("taken: suggestion = %v, want gestao-de-pedidos", got.Suggestion)
+		t.Errorf("all taken: suggestion = %v, want gestao-de-pedidos", got.Suggestion)
 	}
 	if got.Available == nil || *got.Available {
-		t.Errorf("taken: available = %v, want false", got.Available)
+		t.Errorf("all taken: available = %v, want false", got.Available)
 	}
 }
 

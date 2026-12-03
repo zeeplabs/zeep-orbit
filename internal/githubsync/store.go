@@ -185,6 +185,37 @@ func (s *PGStore) DeleteDivergedFirstPush(ctx context.Context, sessionID string)
 	return tag.RowsAffected() == 1, nil
 }
 
+// DeleteGoneRepo removes the row of a session whose repository no longer exists on
+// GitHub (state failed, reason repo_not_found), together with its recorded turn
+// commits: they point at commits of a repository that is gone, and a new repository
+// must be filled from the project's own history. It lets the create route record a
+// new repository. Only Orbit's rows go; nothing is written to GitHub. It reports
+// whether a row was removed; any other row is never touched. The caller has checked
+// that GitHub really answers "not found" and holds the session lock.
+func (s *PGStore) DeleteGoneRepo(ctx context.Context, sessionID string) (bool, error) {
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		return false, fmt.Errorf("githubsync: delete gone repo row: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `
+		DELETE FROM zeep_system.builder_repos
+		WHERE session_id = $1 AND state = $2 AND reason = $3`, sessionID, StateFailed, ReasonRepoNotFound)
+	if err != nil {
+		return false, fmt.Errorf("githubsync: delete gone repo row: %w", err)
+	}
+	if tag.RowsAffected() != 1 {
+		return false, nil
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM zeep_system.builder_repo_commits WHERE session_id = $1`, sessionID); err != nil {
+		return false, fmt.Errorf("githubsync: delete gone repo commits: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return false, fmt.Errorf("githubsync: delete gone repo row: %w", err)
+	}
+	return true, nil
+}
+
 // SessionArchived reports whether the builder session is archived
 // (builder_sessions.status = 'archived'). ErrNotFound when the session does
 // not exist.

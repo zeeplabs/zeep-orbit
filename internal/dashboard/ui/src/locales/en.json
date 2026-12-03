@@ -1907,6 +1907,7 @@
   "builder.page.repo.createDialog.title": "Create GitHub repository",
   "builder.page.repo.createDialog.description": "Choose the name of the private repository. Orbit copies every finished turn of this project there.",
   "builder.page.repo.createDialog.replacing": "The first copy to the old repository found changes made outside Orbit, so it cannot continue there. Orbit creates a new repository for this project. The old one is left on GitHub exactly as it is.",
+  "builder.page.repo.createDialog.replacingGone": "The old repository was deleted on GitHub, so Orbit creates a new one for this project. Every finished turn is copied there again, from the start.",
   "builder.page.repo.createDialog.confirm": "Create repository",
   "builder.page.repo.createDialog.cancel": "Cancel",
   "builder.page.repo.divergedAt": "Orbit last left the orbit/work branch at commit {{sha}}. If you put the branch back on that commit, use Check and resume sync.",

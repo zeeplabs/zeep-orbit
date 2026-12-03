@@ -140,13 +140,15 @@ func (h *BuilderHandler) CreateRepo(w http.ResponseWriter, r *http.Request) {
 		h.serverError(w, r, err)
 		return
 	}
-	// A row can be replaced in two cases, both with no mirror to lose: a creation that
-	// failed before any repository existed, and a repository whose very first push was
-	// found diverged (no recorded head, so RetryDiverged can never accept it).
+	// A row can be replaced in three cases, none with a mirror to lose: a creation that
+	// failed before any repository existed, a repository whose very first push was found
+	// diverged (no recorded head, so RetryDiverged can never accept it), and a repository
+	// that was deleted on GitHub (failed, repo_not_found; GitHub is asked again below).
 	failedCreation := existing != nil && existing.State == githubsync.StateFailed && existing.HTMLURL == ""
 	divergedFirstPush := existing != nil && existing.State == githubsync.StateDiverged && existing.RemoteSHA == ""
+	goneRepo := existing != nil && existing.State == githubsync.StateFailed && existing.HTMLURL != "" && existing.Reason == githubsync.ReasonRepoNotFound
 	switch {
-	case existing != nil && !failedCreation && !divergedFirstPush:
+	case existing != nil && !failedCreation && !divergedFirstPush && !goneRepo:
 		h.writeRepoConflict(w, RepoActionReasonRepoExists, "the project already has a repository")
 		return
 	case sess.FrontendAppID != nil || sess.PublishedSHA != "":
@@ -172,7 +174,39 @@ func (h *BuilderHandler) CreateRepo(w http.ResponseWriter, r *http.Request) {
 		name = existing.Name
 	}
 
+	if goneRepo {
+		// A 404 can also be a repository the App lost access to: look again before
+		// dropping the row, and leave the project as it is if the repository answers.
+		client, err := h.githubClient(ctx)
+		if err != nil || client == nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not reach GitHub", "reason": githubsync.ReasonGitHubUnavailable})
+			return
+		}
+		exists, err := client.RepoExists(ctx, existing.Owner, existing.Name)
+		if err != nil {
+			writeJSON(w, http.StatusBadGateway, map[string]string{"error": "could not reach GitHub", "reason": repoFailureReason(err)})
+			return
+		}
+		if exists {
+			h.writeRepoConflict(w, RepoActionReasonRepoExists, "the project already has a repository")
+			return
+		}
+	}
+
 	switch {
+	case goneRepo:
+		// The repository is gone: Orbit's row and turn records go, nothing is written on GitHub.
+		removed, err := syncStore.DeleteGoneRepo(ctx, sess.ID)
+		if err != nil {
+			h.serverError(w, r, err)
+			return
+		}
+		if !removed {
+			h.writeRepoConflict(w, RepoActionReasonRepoExists, "the project already has a repository")
+			return
+		}
+		h.logger.Info("builder repo: deleted repository replaced by a new one",
+			zap.String("session_id", sess.ID), zap.String("old_repo", existing.Owner+"/"+existing.Name))
 	case failedCreation:
 		// No repository exists on GitHub: drop the row so the new attempt is recorded.
 		if _, err := syncStore.DeleteUncreated(ctx, sess.ID); err != nil {

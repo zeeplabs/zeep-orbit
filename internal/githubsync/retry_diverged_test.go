@@ -77,7 +77,8 @@ func TestRetryDivergedStaysRefusedWhenTheBranchIsNotWhereOrbitLeftIt(t *testing.
 }
 
 // A deleted repository is not a divergence the user can reconcile on GitHub: the
-// caller gets the repository-not-found error and the row stays as it was.
+// caller gets the repository-not-found error and the row becomes failed with reason
+// repo_not_found, which the create route can replace. Nothing else in the row changes.
 func TestRetryDivergedRepositoryDeletedIsNotADivergence(t *testing.T) {
 	gh := newFakeRemote()
 	gh.repoMissing = true
@@ -88,8 +89,10 @@ func TestRetryDivergedRepositoryDeletedIsNotADivergence(t *testing.T) {
 	if !errors.Is(err, github.ErrRepoNotFound) || errors.Is(err, ErrRetryDiverged) {
 		t.Fatalf("err = %v, want github.ErrRepoNotFound", err)
 	}
-	if st.repo != before {
-		t.Fatalf("the row changed: %+v -> %+v", before, st.repo)
+	want := before
+	want.State, want.Reason = StateFailed, ReasonRepoNotFound
+	if st.repo != want {
+		t.Fatalf("row = %+v, want %+v", st.repo, want)
 	}
 }
 

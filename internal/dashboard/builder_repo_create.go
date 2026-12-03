@@ -109,6 +109,32 @@ const (
 	repoRecordRetryDelay = 500 * time.Millisecond
 )
 
+// repoExister is the one GitHub read firstFreeRepoName needs.
+type repoExister interface {
+	RepoExists(ctx context.Context, owner, name string) (bool, error)
+}
+
+// firstFreeRepoName returns base if it is free in owner, otherwise the first free of
+// "base-2" to "base-6". ok is false when all of them are taken (the returned name is
+// then base). Each try is one GitHub read. The title mode of the repo-name route uses
+// it too, so the name the dialog suggests is the one the server would pick.
+func firstFreeRepoName(ctx context.Context, c repoExister, owner, base string) (name string, ok bool, err error) {
+	name = base
+	for try := 0; try <= repoNameSuffixTries; try++ {
+		if try > 0 {
+			name = fmt.Sprintf("%s-%d", base, try+1)
+		}
+		exists, err := c.RepoExists(ctx, owner, name)
+		if err != nil {
+			return base, false, err
+		}
+		if !exists {
+			return name, true, nil
+		}
+	}
+	return base, false, nil
+}
+
 // createSessionRepo creates the private empty repository of a just-created
 // session and records it. It returns nil when the session is not eligible
 // (GitHub not connected, the installation has no organization, github_sync is
@@ -174,20 +200,25 @@ func (h *BuilderHandler) createSessionRepo(ctx context.Context, sessionID, title
 	// taken between the two calls. A name nobody typed (the suggestion from the
 	// title) moves on to "-2", "-3"... instead of failing: two projects with the
 	// same title are normal.
-	base := name
-	for try := 0; ; try++ {
+	if explicit {
 		exists, err := client.RepoExists(ctx, owner, name)
 		if err != nil {
 			log.Warn("builder repo: availability check failed", zap.String("repo", name), zap.Error(err))
 			return fail(repoFailureReason(err))
 		}
-		if !exists {
-			break
-		}
-		if explicit || try >= repoNameSuffixTries {
+		if exists {
 			return fail(ReasonRepoNameTaken)
 		}
-		name = fmt.Sprintf("%s-%d", base, try+2)
+	} else {
+		free, ok, err := firstFreeRepoName(ctx, client, owner, name)
+		if err != nil {
+			log.Warn("builder repo: availability check failed", zap.String("repo", name), zap.Error(err))
+			return fail(repoFailureReason(err))
+		}
+		if !ok {
+			return fail(ReasonRepoNameTaken)
+		}
+		name = free
 	}
 
 	info, err := client.CreateEmptyRepo(ctx, owner, name, true)
@@ -209,12 +240,22 @@ func (h *BuilderHandler) createSessionRepo(ctx context.Context, sessionID, title
 	// The repository exists now: recording it is the one step that must not be lost.
 	// One retry for a transient database error; after that it is logged for an operator.
 	var created bool
+	retried := false
 	for attempt := 0; attempt < 2; attempt++ {
 		if attempt > 0 {
+			retried = true
 			time.Sleep(repoRecordRetryDelay)
 		}
 		if created, err = syncStore.CreateRepo(ctx, sessionID, owner, info.Name, info.HTMLURL); err == nil {
 			break
+		}
+	}
+	// The first insert may have committed although its answer was lost (the connection
+	// dropped after COMMIT): the retry then finds the row and inserts nothing. A row
+	// that records this very repository is a success, not a failure.
+	if err == nil && !created && retried {
+		if row, gerr := syncStore.GetRepo(ctx, sessionID); gerr == nil && row.Owner == owner && row.Name == info.Name && row.HTMLURL == info.HTMLURL {
+			created = true
 		}
 	}
 	switch {
