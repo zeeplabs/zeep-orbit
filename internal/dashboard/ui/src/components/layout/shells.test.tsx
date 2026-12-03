@@ -140,4 +140,25 @@ describe('advanced Sidebar', () => {
     expect(screen.queryByRole('switch')).not.toBeInTheDocument()
     expect(screen.getByText('footer')).toBeInTheDocument()
   })
+
+  // On a short window the company name collapsed to zero height, the footer ran past the window and
+  // the menu never scrolled: the aside's flex children shrink by default and the nav had no overflow.
+  // jsdom has no layout, so this guards the cause; the layout was measured in a real browser
+  // (700, 560 and 420 px tall windows).
+  test('only the menu scrolls, with a soft scrollbar; logo, company, banner, switch and footer keep their size', () => {
+    builder.available = true
+    const { container } = wrap(
+      <Sidebar companyName="Acme" banner={<div>banner</div>} footer={<div>footer</div>} />,
+      '/apps',
+    )
+    const nav = container.querySelector('aside nav') as HTMLElement
+    expect(nav).toHaveClass('overflow-y-auto', 'soft-scroll', 'flex-1', 'min-h-[112px]')
+
+    expect(screen.getByText('Acme')).toHaveClass('shrink-0')
+    expect(screen.getByText('banner').parentElement).toHaveClass('shrink-0')
+    expect(screen.getByText('footer').parentElement).toHaveClass('shrink-0')
+    expect(screen.getByRole('switch', { name: 'Advanced mode' }).closest('div')).toHaveClass('shrink-0')
+    // A window too short even for those: the whole sidebar scrolls instead of cutting the footer.
+    expect(container.querySelector('aside')).toHaveClass('overflow-y-auto')
+  })
 })
