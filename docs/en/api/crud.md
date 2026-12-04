@@ -82,3 +82,5 @@ curl localhost:8080/my-app/health
 ```json
 { "error": "not found" }
 ```
+
+API error messages are always in English.
