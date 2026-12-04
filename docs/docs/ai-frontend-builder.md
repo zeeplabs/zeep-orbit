@@ -466,7 +466,7 @@ Builder daemon (`zeep-builder`):
 | `BUILDER_WORK_DIR` | `/work` | Directory holding one subdirectory per session. |
 | `BUILDER_TEMPLATES_DIR` | `/opt/templates` | Directory holding the built-in templates (`default`). |
 | `BUILDER_MAX_ACTIVE_SESSIONS` | `4` | Concurrent active sessions, 1 to 1024. |
-| `BUILDER_NPM_REGISTRY` | unset | Registry URL handed to npm; set it to the registry proxy (for example `http://registry-proxy:4873`). Must be an `http` or `https` URL. |
+| `BUILDER_NPM_REGISTRY` | unset | Registry URL handed to npm; set it to the registry proxy. Must be an `http` or `https` URL. The host and port are the proxy's **Service** name and port in your deployment, so the value differs: Compose uses `http://registry-proxy:4873`, Kustomize uses `http://zeep-orbit-registry-proxy:4873`, and Helm renders `http://<release>-registry-proxy:4873` for you. If the proxy runs as a service managed by Orbit itself, use that Service's name and port (often port `80`, which means no `:4873`). The Compose name does not exist in Kubernetes. |
 | `BUILDER_NPM_CACHE` | `<BUILDER_WORK_DIR>/.npm-cache` | Shared npm cache, used by all sessions. |
 | `BUILDER_HOME` | `/tmp` | `HOME` of build steps. Must be an absolute path. |
 
@@ -519,5 +519,6 @@ Other symptoms:
 - **The cost reads "no price set".** For an OpenAI-compatible model, it has no row in the **Model prices** card: add one. For OpenAI or Anthropic, the model is not in the catalog: pick a catalog model in the **AI** tab. Calls already recorded keep no cost.
 - **A turn stays `queued`.** The builder is at capacity (`BUILDER_MAX_ACTIVE_SESSIONS`), or Orbit replicas are running their maximum number of turns (`BUILDER_WORKER_CONCURRENCY`). It starts when a slot frees up.
 - **A turn ends with a generic error.** Users see only a generic message by design; provider and builder error text is logged on the Orbit server, not returned. Look in Orbit's server logs.
+- **`npm install` hangs for minutes and fails with `getaddrinfo ENOTFOUND registry-proxy` (or `Exit handler never called!`).** `BUILDER_NPM_REGISTRY` points to a host that does not resolve from the builder pod, usually the Compose name copied into Kubernetes. Check the real value with `kubectl exec deploy/<builder> -- env | grep -i registry` and compare it with `kubectl get svc | grep registry-proxy`. The value can come from a ConfigMap or Secret (`envFrom`) rather than the Deployment, so fix it where it is defined and restart the builder. Each retry of the assistant spends model tokens, so fix the registry before asking it to try again.
 - **`npm install` fails with `E404` for a private package.** See the scoped-registry limitation under [Isolation model](#isolation-model), and check `REGISTRY_PROXY_UPSTREAMS` and the matching `REGISTRY_PROXY_TOKEN_<NAME>`.
 - **Preview shows `401`.** The preview token expired (10 minutes) or belongs to another user or session. Reload the session page.
