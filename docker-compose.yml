@@ -5,6 +5,9 @@ services:
       - "8080:8080"
     environment:
       DATABASE_URL: postgres://zeep:zeep@db:5432/zeep?sslmode=disable
+      # Required: first-admin setup and the key that encrypts webhook tokens,
+      # AI provider keys and Google OAuth secrets at rest. Set it in .env.
+      DASHBOARD_BOOTSTRAP_SECRET: ${DASHBOARD_BOOTSTRAP_SECRET:?set DASHBOARD_BOOTSTRAP_SECRET in .env}
       # AI frontend builder: off unless BUILDER_URL is set. To enable it, set
       #   BUILDER_URL=http://builder:8081 and BUILDER_SHARED_SECRET (>= 16 bytes)
       # in .env and start with `docker compose --profile builder up -d`.

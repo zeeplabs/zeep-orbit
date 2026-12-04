@@ -207,13 +207,14 @@ openssl rand -hex 32
 ```bash
 git clone https://github.com/zeeplabs/zeep-orbit && cd zeep-orbit
 cat >> .env <<'ENV'
+DASHBOARD_BOOTSTRAP_SECRET=<a long random value>
 BUILDER_URL=http://builder:8081
 BUILDER_SHARED_SECRET=<the value from step 1>
 ENV
 docker compose --profile builder up -d --build
 ```
 
-The repository's `docker-compose.yml` only forwards `DATABASE_URL` and `BUILDER_*` to `zeep`: for a real setup also add `DASHBOARD_BOOTSTRAP_SECRET` under `zeep.environment`, as in the Quick start above. The `builder` profile adds `builder`, `registry-proxy` and `builder-edge`. In this topology `BUILDER_NPM_REGISTRY` is already `http://registry-proxy:4873`; do not change it.
+The repository's `docker-compose.yml` reads `DASHBOARD_BOOTSTRAP_SECRET` from `.env` and refuses to start without it. The `builder` profile adds `builder`, `registry-proxy` and `builder-edge`. In this topology `BUILDER_NPM_REGISTRY` is already `http://registry-proxy:4873`; do not change it.
 
 </details>
 
