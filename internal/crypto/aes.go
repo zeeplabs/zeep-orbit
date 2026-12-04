@@ -11,13 +11,19 @@ import (
 	"os"
 )
 
-// Falls back to DASHBOARD_BOOTSTRAP_SECRET if GOOGLE_OAUTH_ENCRYPTION_KEY is not set.
-func encryptionKey() []byte {
+// encryptionKey resolves the general-purpose key (Google OAuth client
+// secrets, GitHub App credentials, deploy provider API keys). Falls back to
+// DASHBOARD_BOOTSTRAP_SECRET (a required var, see README) and errors if both
+// are unset, so nothing is ever encrypted under an all-zero key.
+func encryptionKey() ([]byte, error) {
 	key := os.Getenv("GOOGLE_OAUTH_ENCRYPTION_KEY")
 	if key == "" {
 		key = os.Getenv("DASHBOARD_BOOTSTRAP_SECRET")
 	}
-	return normalizeKey(key)
+	if key == "" {
+		return nil, errors.New("crypto: neither GOOGLE_OAUTH_ENCRYPTION_KEY nor DASHBOARD_BOOTSTRAP_SECRET is set")
+	}
+	return normalizeKey(key), nil
 }
 
 // webhookTokenEncryptionKey resolves the key used for webhook token
@@ -64,12 +70,20 @@ func normalizeKey(key string) []byte {
 
 // Encrypt encrypts plaintext using AES-256-GCM and returns a base64-encoded ciphertext.
 func Encrypt(plaintext string) (string, error) {
-	return encryptWithKey(plaintext, encryptionKey())
+	key, err := encryptionKey()
+	if err != nil {
+		return "", err
+	}
+	return encryptWithKey(plaintext, key)
 }
 
 // Decrypt decrypts a base64-encoded ciphertext produced by Encrypt.
 func Decrypt(encoded string) (string, error) {
-	return decryptWithKey(encoded, encryptionKey())
+	key, err := encryptionKey()
+	if err != nil {
+		return "", err
+	}
+	return decryptWithKey(encoded, key)
 }
 
 // EncryptWebhookToken encrypts a webhook's plaintext token under the
