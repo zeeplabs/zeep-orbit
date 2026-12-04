@@ -137,3 +137,31 @@ func TestAIProviderKey_DedicatedKeyIndependentFromGoogleOAuthKey(t *testing.T) {
 		t.Fatalf("expected round-trip to return the original key, got %q", plain)
 	}
 }
+
+// Encrypt/Decrypt must fail loudly, like the webhook and AI provider helpers,
+// instead of silently using an all-zero key when no secret is configured.
+func TestEncryptDecrypt_ErrorWhenNoKeyConfigured(t *testing.T) {
+	t.Setenv("GOOGLE_OAUTH_ENCRYPTION_KEY", "")
+	t.Setenv("DASHBOARD_BOOTSTRAP_SECRET", "")
+
+	if _, err := Encrypt("secret"); err == nil {
+		t.Fatal("expected Encrypt to fail when neither GOOGLE_OAUTH_ENCRYPTION_KEY nor DASHBOARD_BOOTSTRAP_SECRET is set, not encrypt under a zero-byte key")
+	}
+	if _, err := Decrypt("AAAA"); err == nil {
+		t.Fatal("expected Decrypt to fail when no key is configured")
+	}
+}
+
+func TestEncrypt_FallsBackToBootstrapSecret(t *testing.T) {
+	t.Setenv("GOOGLE_OAUTH_ENCRYPTION_KEY", "")
+	t.Setenv("DASHBOARD_BOOTSTRAP_SECRET", "test-secret")
+
+	encoded, err := Encrypt("hello")
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	t.Setenv("GOOGLE_OAUTH_ENCRYPTION_KEY", "an-explicit-key-that-differs-0123")
+	if _, err := Decrypt(encoded); err == nil {
+		t.Fatal("expected the explicit GOOGLE_OAUTH_ENCRYPTION_KEY to take precedence over the bootstrap secret")
+	}
+}
