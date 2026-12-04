@@ -998,15 +998,42 @@ func TestExecInstallWithoutRegistrySkipsProbe(t *testing.T) {
 }
 
 func TestExecInstallProbeHonorsCallerCancel(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { <-r.Context().Done() }))
+	// The caller is cancelled only after the probe request reached the
+	// server, so the cancel is observed by the probe itself and not by the
+	// per-key lock that Run takes first (a context cancelled up front can win
+	// that select at random and never reach the probe).
+	arrived := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(arrived)
+		<-r.Context().Done()
+	}))
 	defer srv.Close()
-	f, _ := registryProbeFixture(t, srv.URL+"/")
-	f.ex.cfg.RegistryCheckTimeout = 5 * time.Second
+	f, ran := registryProbeFixture(t, srv.URL+"/")
+	f.ex.cfg.RegistryCheckTimeout = 30 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := f.ex.Run(ctx, f.root, StepInstall, "")
+		errc <- err
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the probe request never reached the registry")
+	}
 	cancel()
-	_, err := f.ex.Run(ctx, f.root, StepInstall, "")
-	if err == nil || errors.Is(err, ErrRegistryUnreachable) {
-		t.Fatalf("err = %v: a cancelled caller is not a registry outcome", err)
+	select {
+	case err := <-errc:
+		if err == nil || errors.Is(err, ErrRegistryUnreachable) {
+			t.Fatalf("err = %v: a cancelled caller is not a registry outcome", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after the caller was cancelled")
+	}
+	if _, statErr := os.Stat(ran); statErr == nil {
+		t.Fatal("npm must not run after the probe was cancelled")
 	}
 }
 

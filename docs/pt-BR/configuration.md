@@ -14,6 +14,9 @@ title: Configuração
 | `GOOGLE_CLIENT_SECRET` | ❌ | Client Secret do Google OAuth |
 | `GOOGLE_REDIRECT_URL` | ❌ | URL de redirecionamento do Google OAuth |
 | `GOOGLE_ALLOWED_DOMAINS` | ❌ | Domínios de e-mail permitidos, separados por vírgula |
+| `GOOGLE_OAUTH_ENCRYPTION_KEY` | ❌ | Criptografa em repouso os client secrets do Google OAuth, as credenciais do GitHub App, as API keys dos provedores de deploy e as chaves de sync dos frontend apps. Padrão: `DASHBOARD_BOOTSTRAP_SECRET`; se nenhuma das duas estiver definida, salvá-las falha |
+| `WEBHOOK_TOKEN_ENCRYPTION_KEY` | ❌ | Criptografa em repouso os tokens de webhook inbound. Padrão: `DASHBOARD_BOOTSTRAP_SECRET`; separada para que rotacionar uma chave não invalide a outra |
+| `AI_PROVIDER_ENCRYPTION_KEY` | ❌ | Criptografa em repouso a API key do provedor de IA do "Build with AI". Padrão: `DASHBOARD_BOOTSTRAP_SECRET`; separada para rotação independente |
 | `BRAND_THEME` | ❌ | Tema padrão (`azure`, `emerald`, `ruby`, `amber`, `orange`) |
 | `BRAND_COMPANY_NAME` | ❌ | Nome da empresa para white-label |
 | `LOG_LEVEL` | ❌ | Use `debug` para a saída de desenvolvimento |
