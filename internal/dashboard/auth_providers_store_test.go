@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/zeeplabs/zeep-orbit/internal/crypto"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
 )
 
@@ -142,5 +143,66 @@ func TestUpsertAuthProviderHandler_NeverEchoesRealSecret(t *testing.T) {
 	}
 	if decoded["client_id"] != "real-client-id" {
 		t.Errorf("expected client_id to survive, got %+v", decoded)
+	}
+}
+
+// A stored config that cannot be decrypted (key changed or lost) must be
+// reported as such, not read as "nothing configured".
+func TestDecryptProviderRow_FlagsUndecryptableConfig(t *testing.T) {
+	t.Setenv("GOOGLE_OAUTH_ENCRYPTION_KEY", "")
+	t.Setenv("DASHBOARD_BOOTSTRAP_SECRET", "key-a-0123456789abcdef0123456789")
+	encrypted, err := crypto.Encrypt(`{"client_id":"id","allowed_domains":["example.com"]}`)
+	if err != nil {
+		t.Fatalf("Encrypt: %v", err)
+	}
+	row := &AuthProviderRow{Provider: "google", Enabled: true, ConfigJSON: encrypted}
+
+	if resp := decryptProviderRow(row); resp.DecryptFailed || !strings.Contains(string(resp.Config), "example.com") {
+		t.Fatalf("expected a readable config under the original key, got failed=%v config=%s", resp.DecryptFailed, resp.Config)
+	}
+
+	t.Setenv("DASHBOARD_BOOTSTRAP_SECRET", "key-b-0123456789abcdef0123456789")
+	resp := decryptProviderRow(row)
+	if !resp.DecryptFailed {
+		t.Fatal("expected DecryptFailed under a different key")
+	}
+	if string(resp.Config) != "{}" || !resp.ConfigSet {
+		t.Fatalf("expected config {} with config_set true, got %s / %v", resp.Config, resp.ConfigSet)
+	}
+}
+
+// With Google enabled in the DB but its config unreadable, login must stay off.
+// Falling back to GOOGLE_* from the environment would drop the saved domain
+// restriction when the environment sets no GOOGLE_ALLOWED_DOMAINS.
+func TestGoogleLoadConfig_UndecryptableSavedConfigDoesNotFallBackToEnv(t *testing.T) {
+	pool := authProvidersTestPool(t)
+	ctx := context.Background()
+
+	t.Setenv("GOOGLE_OAUTH_ENCRYPTION_KEY", "")
+	t.Setenv("DASHBOARD_BOOTSTRAP_SECRET", "key-a-0123456789abcdef0123456789")
+	t.Setenv("GOOGLE_CLIENT_ID", "env-client-id")
+	t.Setenv("GOOGLE_CLIENT_SECRET", "env-client-secret")
+	t.Setenv("GOOGLE_ALLOWED_DOMAINS", "")
+
+	if _, err := UpsertAuthProvider(ctx, pool, "google", &authProviderUpsertInput{
+		Enabled: true,
+		Config:  json.RawMessage(`{"client_id":"db-client-id","client_secret":"db-secret","redirect_url":"https://example.com/cb","allowed_domains":["example.com"]}`),
+	}); err != nil {
+		t.Fatalf("UpsertAuthProvider: %v", err)
+	}
+
+	h := NewGoogleOAuthHandler(pool, nil)
+	cfg := h.loadConfig(ctx)
+	if cfg.ClientID != "db-client-id" || len(cfg.AllowedDomains) != 1 {
+		t.Fatalf("expected the saved config under the original key, got %+v", cfg)
+	}
+
+	t.Setenv("DASHBOARD_BOOTSTRAP_SECRET", "key-b-0123456789abcdef0123456789")
+	cfg = h.loadConfig(ctx)
+	if cfg.ClientID != "" {
+		t.Fatalf("expected Google login to be off when the saved config cannot be decrypted, got client id %q", cfg.ClientID)
+	}
+	if h.isEnabled(ctx) {
+		t.Fatal("expected isEnabled to be false when the saved config cannot be decrypted")
 	}
 }
