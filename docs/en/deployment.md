@@ -17,51 +17,51 @@ docker run -d \
   ghcr.io/zeeplabs/zeep-orbit:latest
 ```
 
-> Se o PostgreSQL estiver rodando na máquina host, use `host.docker.internal` no lugar de `localhost`.
+> If PostgreSQL runs on the host machine, use `host.docker.internal` instead of `localhost`.
 
 ## EasyPanel
 
-Zeep Orbit pode ser instalado no EasyPanel como **App - Docker Image**.
+Zeep Orbit can be installed on EasyPanel as an **App - Docker Image**.
 
-### Passo a passo
+### Step by step
 
-1. No EasyPanel, vá em **Aplicativos** → **Criar Aplicativo**
-2. Escolha **Docker Image**
-3. Preencha os campos:
+1. In EasyPanel, go to **Apps** → **Create App**
+2. Choose **Docker Image**
+3. Fill in the fields:
 
-| Campo | Valor |
+| Field | Value |
 |-------|-------|
-| Nome | `zeep-orbit` |
-| Imagem | `ghcr.io/zeeplabs/zeep-orbit:latest` |
-| Porta | `8080` |
-| Protocolo | `HTTP` |
+| Name | `zeep-orbit` |
+| Image | `ghcr.io/zeeplabs/zeep-orbit:latest` |
+| Port | `8080` |
+| Protocol | `HTTP` |
 
-4. Em **Ambiente (Environment)**, adicione:
+4. Under **Environment**, add:
 
 ```dotenv
 DATABASE_URL=postgres://user:pass@postgres:5432/zeep
-DASHBOARD_BOOTSTRAP_SECRET=sua-chave-secreta-aqui
+DASHBOARD_BOOTSTRAP_SECRET=your-secret-key-here
 ```
 
-5. Em **Banco de Dados**, adicione um **PostgreSQL** como serviço dependente
-6. Crie o aplicativo
+5. Under **Database**, add a **PostgreSQL** service as a dependency
+6. Create the app
 
-A URL do PostgreSQL geralmente segue o padrão:
+The PostgreSQL URL usually follows this pattern:
 ```
-postgres://<projeto>_<usuario>:<senha>@postgres:5432/<projeto>_<database>
+postgres://<project>_<user>:<password>@postgres:5432/<project>_<database>
 ```
 
-### Usando Google OAuth (opcional)
+### Using Google OAuth (optional)
 
-Se quiser ativar login via Google no dashboard, adicione também:
+To enable Google login on the dashboard, also add:
 
 ```dotenv
-GOOGLE_CLIENT_ID=seu-client-id
-GOOGLE_CLIENT_SECRET=seu-client-secret
-GOOGLE_REDIRECT_URL=https://seu-dominio.com/dashboard/api/auth/google/callback
+GOOGLE_CLIENT_ID=your-client-id
+GOOGLE_CLIENT_SECRET=your-client-secret
+GOOGLE_REDIRECT_URL=https://your-domain.com/dashboard/api/auth/google/callback
 ```
 
-> As credenciais Google também podem ser configuradas diretamente pela interface do dashboard em **Configurações → Google OAuth**.
+> Google credentials can also be set in the dashboard UI under **Settings → Google OAuth**.
 
 ## Kubernetes (Helm)
 
@@ -73,59 +73,59 @@ helm install zeep-orbit zeeplabs/zeep-orbit \
   --set 'secrets.apps.myapp.jwtSecret=...'
 ```
 
-## Várias réplicas
+## Multiple replicas
 
-O Orbit roda com várias réplicas atrás de um load balancer sem sticky session (o chart usa `replicaCount: 2` por padrão). O que cada réplica precisa saber:
+Orbit runs with several replicas behind a load balancer with no sticky sessions (the chart defaults to `replicaCount: 2`). What each replica needs to know:
 
-### Propagação de mudanças
+### Change propagation
 
-Cada pod guarda em memória os apps, as tabelas e a configuração de sistema. Toda escrita que muda esse estado (dashboard, MCP, chat de IA ou SQL manual em `zeep_system`) incrementa `zeep_system.state_version` via trigger. Cada pod lê essa versão a cada 2s e recarrega quando ela muda.
+Each pod keeps the apps, tables and system configuration in memory. Every write that changes that state (dashboard, MCP, AI chat or manual SQL on `zeep_system`) increments `zeep_system.state_version` through a trigger. Each pod reads that version every 2s and reloads when it changes.
 
-- Uma mudança feita em um pod chega aos outros em até ~2s.
-- Se um pod recebe uma request para um app ou tabela que ainda não conhece, ele sincroniza na hora (no máximo uma vez por segundo) antes de responder 404.
-- Revogar um token ou rotacionar o `jwt_secret` de um app vale em todos os pods dentro da mesma janela.
-- O boot falha se a configuração inicial não puder ser carregada. Antes, o pod subia sem statement timeout e com soft delete desligado.
+- A change made on one pod reaches the others within about 2s.
+- If a pod receives a request for an app or table it does not know yet, it syncs right away (at most once per second) before answering 404.
+- Revoking a token or rotating an app's `jwt_secret` takes effect on all pods within the same window.
+- Boot fails if the initial configuration cannot be loaded. Before, the pod started with no statement timeout and with soft delete off.
 
 ### Probes
 
-- `/health` (liveness) não acessa o banco. Um banco fora do ar não reinicia os pods.
-- `/ready` (readiness) faz um ping no banco com timeout de 2s e responde 503 se falhar. O pod sai do Service até o banco voltar.
+- `/health` (liveness) does not touch the database. A database outage does not restart the pods.
+- `/ready` (readiness) pings the database with a 2s timeout and answers 503 if it fails. The pod leaves the Service until the database is back.
 
-O chart e `k8s/deployment.yaml` já usam `/ready` na readiness.
+The chart and `k8s/deployment.yaml` already use `/ready` for readiness.
 
-### Conexões
+### Connections
 
-Cada pod abre até `DB_MAX_CONNS` conexões (padrão 10; no chart, `database.maxConns`), mais uma dedicada ao readiness probe e até 4 do pool de deduplicação de webhooks (aberto no primeiro webhook com deduplicação). Mantenha `réplicas × (DB_MAX_CONNS + 5)`, contando o máximo do HPA, abaixo do `max_connections` do Postgres, descontando o que outros clientes usam.
+Each pod opens up to `DB_MAX_CONNS` connections (default 10; in the chart, `database.maxConns`), plus one dedicated to the readiness probe and up to 4 from the webhook deduplication pool (opened on the first webhook with deduplication). Keep `replicas × (DB_MAX_CONNS + 5)`, counting the HPA maximum, under Postgres `max_connections`, minus what other clients use.
 
-### Mudanças de schema (DDL)
+### Schema changes (DDL)
 
-Criar ou editar tabelas, colunas, índices, FKs, RLS e policies roda em uma transação por app, com um lock por app compartilhado entre réplicas. A espera por lock é limitada a 5s. Se uma query longa ou uma transação aberta segurar a tabela, a API responde `409` com `table is busy with another operation, try again in a few seconds` e nada é alterado. O log registra quem segurava o lock (pid, estado, tipo de backend, horários e modo do lock; nunca o texto da query, o usuário ou o IP).
+Creating or editing tables, columns, indexes, FKs, RLS and policies runs in one transaction per app, with a per-app lock shared across replicas. The wait for the lock is capped at 5s. If a long query or an open transaction holds the table, the API answers `409` with `table is busy with another operation, try again in a few seconds` and nothing is changed. The log records who held the lock (pid, state, backend type, timestamps and lock mode; never the query text, the user or the IP).
 
 ### Rate limit
 
-O rate limit por app é por pod. Com N réplicas, o limite efetivo é até N × o valor configurado.
+The per-app rate limit is per pod. With N replicas, the effective limit is up to N × the configured value.
 
-### Runbook: criação ou edição de tabelas travada
+### Runbook: table creation or editing stuck
 
-Rode isto **antes** de reiniciar os pods. O restart encerra a sessão que segura o lock e apaga a evidência.
+Run this **before** restarting the pods. A restart ends the session holding the lock and erases the evidence.
 
-1. Veja se o problema é de um pod ou de todos. Teste cada pod direto (o label abaixo é o do chart; com os manifestos de `k8s/`, use `-l app=zeep-orbit`):
+1. Check whether the problem is on one pod or on all of them. Test each pod directly (the label below is the chart's; with the `k8s/` manifests, use `-l app=zeep-orbit`):
 
    ```bash
    kubectl get pods -l app.kubernetes.io/name=zeep-orbit
    kubectl port-forward pod/<pod> 18080:8080
-   curl -s localhost:18080/health   # apps carregados neste pod
+   curl -s localhost:18080/health   # apps loaded on this pod
    curl -s localhost:18080/ready
    ```
 
-   Se só um pod diverge (contagem de apps diferente, 404 em um app que existe), confira se a imagem é a mesma em todos:
+   If only one pod diverges (a different app count, 404 on an app that exists), check that the image is the same on all of them:
 
    ```bash
    kubectl get pods -l app.kubernetes.io/name=zeep-orbit \
      -o jsonpath='{range .items[*]}{.metadata.name}{"  "}{.status.containerStatuses[0].imageID}{"\n"}{end}'
    ```
 
-2. Procure quem está bloqueando, com um usuário com permissão de ver todas as sessões:
+2. Look for what is blocking, with a user allowed to see every session:
 
    ```sql
    SELECT pid, state, backend_type, xact_start, state_change, wait_event_type,
@@ -136,19 +136,19 @@ Rode isto **antes** de reiniciar os pods. O restart encerra a sessão que segura
    ORDER BY xact_start;
    ```
 
-   - `blocked_by` mostra os pids que seguram o lock.
-   - Sessões `idle in transaction` com `xact_start` antigo são as suspeitas mais comuns: uma transação aberta e esquecida segura locks indefinidamente.
+   - `blocked_by` shows the pids holding the lock.
+   - `idle in transaction` sessions with an old `xact_start` are the usual suspects: a forgotten open transaction holds locks indefinitely.
 
-3. Se houver um pooler (PgBouncer ou similar) entre o Orbit e o Postgres, rode a mesma consulta no Postgres, não no pooler, e confira o modo do pool. Os locks de DDL do Orbit são por transação e funcionam em modo transaction.
+3. If there is a pooler (PgBouncer or similar) between Orbit and Postgres, run the same query on Postgres, not on the pooler, and check the pool mode. Orbit's DDL locks are per transaction and work in transaction mode.
 
-4. Encerre só a sessão que bloqueia, depois de entender o que ela é:
+4. End only the blocking session, after you understand what it is:
 
    ```sql
-   SELECT pg_cancel_backend(<pid>);     -- cancela a query
-   SELECT pg_terminate_backend(<pid>);  -- encerra a sessão, se o cancel não bastar
+   SELECT pg_cancel_backend(<pid>);     -- cancels the query
+   SELECT pg_terminate_backend(<pid>);  -- ends the session, if cancel is not enough
    ```
 
-5. Repita a operação no dashboard. Se ainda travar, colete os logs de `ddl lock timeout` dos pods antes de reiniciar qualquer coisa.
+5. Repeat the operation in the dashboard. If it is still stuck, collect the `ddl lock timeout` logs from the pods before restarting anything.
 
 ## Docker Compose
 
