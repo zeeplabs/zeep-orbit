@@ -4,6 +4,17 @@ zeep-orbit instalado com sucesso!
   App:    {{ .Chart.AppVersion }}
   Namespace: {{ .Release.Namespace }}
 
+{{- if not .Values.secrets.dashboardBootstrapSecret }}
+
+ATENÇÃO: secrets.dashboardBootstrapSecret está vazio.
+  Sem ele, o setup do primeiro admin responde 503 e o Orbit não consegue
+  gravar credenciais cifradas (Google OAuth, GitHub App, chaves do provedor
+  de deploy, chaves de sync): salvá-las falha com 500. Defina-o e rode
+  helm upgrade. Credenciais já gravadas com um Orbit sem esse secret ficam
+  ilegíveis com o valor novo e precisam ser informadas de novo (veja o
+  CHANGELOG, seção Security).
+{{- end }}
+
 Para acessar a API dentro do cluster:
 
   kubectl port-forward svc/{{ include "zeep-orbit.fullname" . }} 8080:80 -n {{ .Release.Namespace }}
