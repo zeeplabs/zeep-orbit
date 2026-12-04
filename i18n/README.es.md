@@ -44,6 +44,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/miapp/tareas
   - [Docker Compose](#docker-compose)
   - [Kubernetes (Helm)](#kubernetes-helm)
   - [Binario](#binario)
+  - [AI Frontend Builder, paso a paso](#ai-frontend-builder-paso-a-paso)
 - [Dashboard](#%EF%B8%8F-dashboard)
 - [Apps Backend](#%EF%B8%8F-apps-backend)
 - [Apps Frontend](#%EF%B8%8F-apps-frontend)
@@ -185,6 +186,95 @@ helm install zeep-orbit zeeplabs/zeep-orbit \
 ```
 
 → Ver la sección [Kubernetes (Helm)](#kubernetes-helm-1) en **Despliegue** para la guía completa.
+
+### AI Frontend Builder, paso a paso
+
+Desactivado por defecto. Tres piezas trabajan juntas: **Orbit**, el **builder** (ejecuta el código generado, aislado y sin internet) y el **registry proxy** (la única salida del builder, para npm). Orbit y el builder comparten un secreto, `BUILDER_SHARED_SECRET`. Referencia completa: [AI Frontend Builder](../docs/docs/ai-frontend-builder.md).
+
+**1. Genere el secreto compartido** (mínimo 16 bytes; guárdelo en su gestor de secretos, nunca en git):
+
+```bash
+openssl rand -hex 32
+```
+
+**2. Despliegue las tres piezas.** Elija una forma:
+
+<details>
+<summary><b>Docker Compose</b> (local o un solo host)</summary>
+
+```bash
+git clone https://github.com/zeeplabs/zeep-orbit && cd zeep-orbit
+cat >> .env <<'ENV'
+BUILDER_URL=http://builder:8081
+BUILDER_SHARED_SECRET=<el valor del paso 1>
+ENV
+docker compose --profile builder up -d --build
+```
+
+El `docker-compose.yml` del repositorio solo reenvía `DATABASE_URL` y `BUILDER_*` a `zeep`: en un entorno real añada también `DASHBOARD_BOOTSTRAP_SECRET` en `zeep.environment`, como en el Quick start de arriba. El perfil `builder` añade `builder`, `registry-proxy` y `builder-edge`. En esta topología `BUILDER_NPM_REGISTRY` ya es `http://registry-proxy:4873`; no lo cambie.
+
+</details>
+
+<details>
+<summary><b>Helm</b></summary>
+
+```yaml
+# values.yaml
+builder:
+  enabled: true
+  existingSecret: "orbit-builder"   # Secret / BUILDER_SHARED_SECRET
+```
+
+```bash
+kubectl create secret generic orbit-builder \
+  --from-literal=BUILDER_SHARED_SECRET="$(openssl rand -hex 32)"
+helm repo add zeeplabs https://zeeplabs.github.io/zeep-orbit/helm
+helm install zeep-orbit zeeplabs/zeep-orbit --values values.yaml
+```
+
+El chart crea el builder, el registry proxy, un PVC y NetworkPolicies, y define por usted `BUILDER_URL`, `BUILDER_SHARED_SECRET` y `BUILDER_NPM_REGISTRY`. El renderizado falla si no se indica ni `builder.existingSecret` ni `builder.sharedSecret`.
+
+</details>
+
+<details>
+<summary><b>Kustomize</b> (<code>k8s/builder</code>)</summary>
+
+```bash
+kubectl create secret generic zeep-orbit-builder-secret \
+  --from-literal=BUILDER_SHARED_SECRET="$(openssl rand -hex 32)"
+```
+
+```yaml
+# my-overlay/kustomization.yaml (fuera de k8s/)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../k8s
+components:
+  - ../k8s/builder
+```
+
+```bash
+kubectl apply -k my-overlay
+```
+
+Los manifiestos usan las etiquetas `:latest` de las imágenes del builder y del registry-proxy; fije las versiones en su overlay. `BUILDER_NPM_REGISTRY` es `http://zeep-orbit-registry-proxy:4873`.
+
+</details>
+
+Si ejecuta el builder y el registry proxy de otra forma (por ejemplo, como servicios gestionados por el propio Orbit), vea la nota sobre **`BUILDER_NPM_REGISTRY`** en el paso 4.
+
+**3. Configúrelo en el dashboard** (superadmin, **Integrations**):
+
+1. Pestaña **AI**: elija el proveedor de modelo (`openai`, `openai_compatible` o `anthropic`), el modelo y la clave de API.
+2. Pestaña **AI Builder**: active **Enabled** y defina **ambos** límites de tokens (por sesión y por usuario al mes) con un valor mayor que cero. Con cualquiera en `0`, el builder queda no disponible (`budget_not_configured`).
+
+**4. Compruebe que funciona.** La home de chat del dashboard ofrece crear un proyecto cuando el builder está disponible. Si aparece como no disponible, el motivo está en [Troubleshooting](../docs/docs/ai-frontend-builder.md#troubleshooting). Dos comprobaciones que ahorran tiempo:
+
+- El mismo `BUILDER_SHARED_SECRET` en Orbit y en el builder (valores distintos hacen que toda petición falle con `401`).
+- **`BUILDER_NPM_REGISTRY` debe ser el nombre y el puerto reales del Service del registry proxy en su despliegue.** El nombre de Compose, `registry-proxy`, no existe en Kubernetes. Si el proxy corre como servicio gestionado por Orbit, use el nombre y el puerto de ese Service (puede ser `80`, sin `:4873`). Un valor incorrecto hace que `npm install` falle con `getaddrinfo ENOTFOUND registry-proxy`; como el builder prueba el registry antes de un install, el asistente se detiene en lugar de reintentar.
+
+**5. Opcional: GitHub sync.** Desactivado por defecto (`github_sync`). Activado, cada proyecto recibe un repositorio privado en su organización de GitHub, un commit por turno en `orbit/work`, y `main` solo avanza en Publish. Vea [GitHub sync](../docs/docs/ai-frontend-builder.md#github-sync).
 
 ---
 
