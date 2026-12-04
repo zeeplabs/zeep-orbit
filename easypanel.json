@@ -16,7 +16,7 @@
         },
         {
           "name": "DASHBOARD_BOOTSTRAP_SECRET",
-          "description": "Secret key for first-time admin setup",
+          "description": "Required. First-time admin setup, and the key that encrypts saved credentials (Google OAuth, GitHub App, deploy provider, webhook tokens, AI provider keys). Without it the first-admin setup answers 503 and saving those credentials fails. Set a long random value before the first start.",
           "value": ""
         },
         {

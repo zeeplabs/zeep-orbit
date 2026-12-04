@@ -670,6 +670,7 @@ Em produção, fixe `image.tag` ou `image.digest` no `values.yaml` em vez de dep
 | `GOOGLE_ALLOWED_DOMAINS`       | Não         | Domínios de email permitidos, separados por vírgula    |
 | `GOOGLE_OAUTH_ENCRYPTION_KEY`  | Não         | Cifra em repouso os client secrets do Google OAuth, as credenciais do GitHub App, as API keys dos fornecedores de deploy e as chaves de sync das frontend apps (por defeito: `DASHBOARD_BOOTSTRAP_SECRET`; se nenhuma estiver definida, guardá-las falha) |
 | `WEBHOOK_TOKEN_ENCRYPTION_KEY` | Não         | Cifra os tokens de webhook inbound em repouso (por defeito: `DASHBOARD_BOOTSTRAP_SECRET`; separada de propósito, para rodar uma sem invalidar a outra) |
+| `AI_PROVIDER_ENCRYPTION_KEY`   | Não         | Cifra em repouso a API key do fornecedor de IA do "Build with AI" (por defeito: `DASHBOARD_BOOTSTRAP_SECRET`; separada para rotação independente) |
 | `BRAND_THEME`                  | Não         | Tema por defeito (azure, emerald, ruby, amber, orange) |
 | `BRAND_COMPANY_NAME`           | Não         | Nome da empresa para white-label                        |
 | `LOG_LEVEL`                    | Não         | Defina `debug` para output de desenvolvimento           |

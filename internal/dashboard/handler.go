@@ -292,7 +292,7 @@ func (h *Handler) Config(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
 		"theme":                theme,
 		"company_name":         company,
-		"google_oauth_enabled": googleProv.Enabled,
+		"google_oauth_enabled": googleProv != nil && googleProv.Enabled && !googleProv.DecryptFailed,
 		"storage_configured":   sysCfg != nil && sysCfg.StorageConfig != nil,
 	})
 }
