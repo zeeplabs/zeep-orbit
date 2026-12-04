@@ -730,6 +730,18 @@ const registryUnreachableMsg = "The npm registry used by this environment is unr
 	"Do not retry the install, do not change any file and do not try other build steps: tell the user that the environment cannot reach its npm registry " +
 	"and that the operator needs to check BUILDER_NPM_REGISTRY and the registry proxy."
 
+// registryProbeClient returns the client for the registry probe. It never uses a
+// proxy from the builder's environment (HTTP_PROXY and friends): the npm child
+// starts from an allowlisted environment (childEnv) with no proxy variables, so
+// it connects directly, and the probe has to take the same path to say anything
+// about what npm will see. It does not follow redirects.
+func registryProbeClient() *http.Client {
+	return &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
 // checkRegistry probes the configured registry before an install, so a wrong
 // host or port fails in seconds instead of after npm's own retries (minutes).
 // Only a transport failure or a 5xx answer counts as unreachable: any other
@@ -742,7 +754,7 @@ func (e *Executor) checkRegistry(parent context.Context) error {
 	if err != nil {
 		return &OpError{Err: ErrRegistryUnreachable, Msg: registryUnreachableMsg, cause: err}
 	}
-	resp, err := (&http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}).Do(req)
+	resp, err := registryProbeClient().Do(req)
 	if err != nil {
 		if parent.Err() != nil {
 			// The caller gave up; this is not a registry outcome.

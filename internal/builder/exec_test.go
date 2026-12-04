@@ -1009,3 +1009,28 @@ func TestExecInstallProbeHonorsCallerCancel(t *testing.T) {
 		t.Fatalf("err = %v: a cancelled caller is not a registry outcome", err)
 	}
 }
+
+// The npm child gets no proxy variables (childEnv), so the registry probe must
+// not use one either, or it would report on a different path than npm takes.
+func TestRegistryProbeClient_IgnoresProxyEnvironment(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+
+	c := registryProbeClient()
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected an *http.Transport, got %T", c.Transport)
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://registry.example/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Proxy != nil {
+		if u, _ := tr.Proxy(req); u != nil {
+			t.Fatalf("expected the probe to bypass the environment proxy, it would use %s", u)
+		}
+	}
+	if c.CheckRedirect == nil {
+		t.Fatal("expected the probe not to follow redirects")
+	}
+}
