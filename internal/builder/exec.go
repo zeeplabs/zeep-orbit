@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -65,12 +66,16 @@ const (
 const OpKindBuild = "build"
 
 const (
-	defaultExecPath       = "/usr/local/bin:/usr/bin:/bin"
-	defaultExecHome       = "/tmp"
-	defaultMaxOutputTail  = 16 << 10
-	minMaxOutputTail      = 64
-	maxMaxOutputTail      = 1 << 20
-	defaultWaitDelay      = 2 * time.Second
+	defaultExecPath      = "/usr/local/bin:/usr/bin:/bin"
+	defaultExecHome      = "/tmp"
+	defaultMaxOutputTail = 16 << 10
+	minMaxOutputTail     = 64
+	maxMaxOutputTail     = 1 << 20
+	defaultWaitDelay     = 2 * time.Second
+
+	// defaultRegistryCheckTimeout bounds the probe that runs before an install.
+	defaultRegistryCheckTimeout = 3 * time.Second
+
 	defaultMaxPreviewSize = 256 << 20
 	maxPreviewFiles       = 20000
 
@@ -112,6 +117,14 @@ var (
 	// (missing executable, bad working directory). The cause may contain host
 	// paths: see [OpError.Cause].
 	ErrExecStart = errors.New("cannot start build process")
+
+	// ErrRegistryUnreachable is returned by the install step when the
+	// configured npm registry (the registry proxy) does not answer. It is an
+	// environment problem, not something the agent can fix by editing code, so
+	// it is not a failed build: it does not count toward max_fix_iterations.
+	// The cause (host, DNS or connect error) is for logs only: see
+	// [OpError.Cause].
+	ErrRegistryUnreachable = errors.New("npm registry unreachable")
 
 	// errPreviewOutput marks a successful build whose dist/ cannot become the
 	// preview (missing, a symlink, too large). It is the agent's problem, so it
@@ -229,6 +242,9 @@ type ExecConfig struct {
 	Home string
 	// NpmRegistry is exported as npm_config_registry (the registry proxy).
 	NpmRegistry string
+	// RegistryCheckTimeout bounds the reachability probe that runs before the
+	// install step when NpmRegistry is set. Zero means 3 seconds.
+	RegistryCheckTimeout time.Duration
 	// NpmCache is exported as npm_config_cache (shared /work/.npm-cache).
 	NpmCache string
 	// WorkDir, when set, is the directory every session root must live under.
@@ -278,6 +294,9 @@ func (c ExecConfig) withDefaults() ExecConfig {
 		c.MaxOutputTail = minMaxOutputTail
 	case c.MaxOutputTail > maxMaxOutputTail:
 		c.MaxOutputTail = maxMaxOutputTail
+	}
+	if c.RegistryCheckTimeout <= 0 {
+		c.RegistryCheckTimeout = defaultRegistryCheckTimeout
 	}
 	if c.WaitDelay <= 0 {
 		c.WaitDelay = defaultWaitDelay
@@ -655,6 +674,12 @@ func (e *Executor) execute(ctx context.Context, root string, step BuildStep, pre
 		return BuildResult{}, err
 	}
 
+	if step == StepInstall && e.cfg.NpmRegistry != "" {
+		if err := e.checkRegistry(ctx); err != nil {
+			return BuildResult{}, err
+		}
+	}
+
 	env := e.childEnv()
 	tb := newTailBuffer(max(e.cfg.MaxOutputTail, detectWindow))
 	timeout := e.cfg.Timeouts.forStep(step)
@@ -697,6 +722,51 @@ func (e *Executor) execute(ctx context.Context, root string, step BuildStep, pre
 	res.OutputBytes = tb.total
 	res.OutputTail = tb.render(e.cfg.MaxOutputTail)
 	return res, nil
+}
+
+// registryUnreachableMsg is shown to the model. It names no host and tells the
+// model to stop: retrying cannot help, and every retry costs model tokens.
+const registryUnreachableMsg = "The npm registry used by this environment is unreachable. This is an infrastructure problem, not a problem with the project code. " +
+	"Do not retry the install, do not change any file and do not try other build steps: tell the user that the environment cannot reach its npm registry " +
+	"and that the operator needs to check BUILDER_NPM_REGISTRY and the registry proxy."
+
+// registryProbeClient returns the client for the registry probe. It never uses a
+// proxy from the builder's environment (HTTP_PROXY and friends): the npm child
+// starts from an allowlisted environment (childEnv) with no proxy variables, so
+// it connects directly, and the probe has to take the same path to say anything
+// about what npm will see. It does not follow redirects.
+func registryProbeClient() *http.Client {
+	return &http.Client{
+		Transport:     &http.Transport{Proxy: nil, DisableKeepAlives: true},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+// checkRegistry probes the configured registry before an install, so a wrong
+// host or port fails in seconds instead of after npm's own retries (minutes).
+// Only a transport failure or a 5xx answer counts as unreachable: any other
+// HTTP status proves something is listening, and a registry that rejects the
+// probe path (404, 401) is still reachable. The probe sends no credentials.
+func (e *Executor) checkRegistry(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, e.cfg.RegistryCheckTimeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(e.cfg.NpmRegistry, "/")+"/healthz", nil)
+	if err != nil {
+		return &OpError{Err: ErrRegistryUnreachable, Msg: registryUnreachableMsg, cause: err}
+	}
+	resp, err := registryProbeClient().Do(req)
+	if err != nil {
+		if parent.Err() != nil {
+			// The caller gave up; this is not a registry outcome.
+			return parent.Err()
+		}
+		return &OpError{Err: ErrRegistryUnreachable, Msg: registryUnreachableMsg, cause: err}
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode >= http.StatusInternalServerError {
+		return &OpError{Err: ErrRegistryUnreachable, Msg: registryUnreachableMsg, cause: fmt.Errorf("registry probe answered %d", resp.StatusCode)}
+	}
+	return nil
 }
 
 // runInstall implements the install policy:

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="docs/static/img/orbit-logo.png" alt="Zeep Orbit" width="200" />
+  <img src="docs/public/img/orbit-logo.png" alt="Zeep Orbit" width="200" />
   <p><strong>Vibe coding done right: AI-built apps on a real backend.</strong></p>
 
   <p>
@@ -22,7 +22,7 @@
 **Zeep Orbit** is an open-source, self-hosted platform for building apps with AI the right way. Define your database schema and get a real backend for each app — isolated PostgreSQL schema, REST API, authentication, row-level security and webhooks. Then describe the frontend in a chat and let AI build it, already wired to that backend, and publish it with a custom domain — or connect a frontend you already have. All from one dashboard. No external services, no lock-in. Your infrastructure, your data.
 
 <p align="center">
-  <img src="docs/static/img/diagram.svg" alt="Architecture Diagram" width="800" />
+  <img src="docs/public/img/diagram.svg" alt="Architecture Diagram" width="800" />
 </p>
 
 ```bash
@@ -44,6 +44,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/myapp/tasks
   - [Docker Compose](#docker-compose)
   - [Kubernetes (Helm)](#kubernetes-helm)
   - [Binary](#binary)
+  - [AI Frontend Builder, step by step](#ai-frontend-builder-step-by-step)
 - [Dashboard](#%EF%B8%8F-dashboard)
 - [Backend Apps](#-backend-apps)
 - [Frontend Apps](#-frontend-apps)
@@ -169,7 +170,7 @@ Then visit **http://localhost:8080/dashboard** to complete the first-time setup.
 
 > **Note:** If PostgreSQL is running on the host machine (not in another container), use `host.docker.internal` instead of `localhost` in `DATABASE_URL`.
 
-> **AI Frontend Builder (optional):** off by default. To enable it, use the repository's `docker-compose.yml` (it builds the builder images), set `BUILDER_URL=http://builder:8081` and `BUILDER_SHARED_SECRET` (at least 16 bytes) in `.env`, and start with `docker compose --profile builder up -d`. See [AI Frontend Builder](docs/docs/ai-frontend-builder.md).
+> **AI Frontend Builder (optional):** off by default. To enable it, use the repository's `docker-compose.yml` (it builds the builder images), set `DASHBOARD_BOOTSTRAP_SECRET`, `BUILDER_URL=http://builder:8081` and `BUILDER_SHARED_SECRET` (at least 16 bytes) in `.env`, and start with `docker compose --profile builder up -d`. See [AI Frontend Builder](docs/en/ai-frontend-builder.md).
 
 ### Binary
 
@@ -187,6 +188,96 @@ helm install zeep-orbit zeeplabs/zeep-orbit \
 ```
 
 → See the [Kubernetes (Helm)](#kubernetes-helm-1) section under **Deployment** for a full guide.
+
+### AI Frontend Builder, step by step
+
+Off by default. Three pieces work together: **Orbit**, the **builder** (runs the generated code, isolated, no internet) and the **registry proxy** (the builder's only way out, for npm). Orbit and the builder share one secret, `BUILDER_SHARED_SECRET`. Full reference: [AI Frontend Builder](docs/en/ai-frontend-builder.md).
+
+**1. Generate the shared secret** (at least 16 bytes; keep it in your secret store, never in git):
+
+```bash
+openssl rand -hex 32
+```
+
+**2. Deploy the three pieces.** Pick one:
+
+<details>
+<summary><b>Docker Compose</b> (local or a single host)</summary>
+
+```bash
+git clone https://github.com/zeeplabs/zeep-orbit && cd zeep-orbit
+cat >> .env <<'ENV'
+DASHBOARD_BOOTSTRAP_SECRET=<a long random value>
+BUILDER_URL=http://builder:8081
+BUILDER_SHARED_SECRET=<the value from step 1>
+ENV
+docker compose --profile builder up -d --build
+```
+
+The repository's `docker-compose.yml` reads `DASHBOARD_BOOTSTRAP_SECRET` from `.env` and refuses to start without it. The `builder` profile adds `builder`, `registry-proxy` and `builder-edge`. In this topology `BUILDER_NPM_REGISTRY` is already `http://registry-proxy:4873`; do not change it.
+
+</details>
+
+<details>
+<summary><b>Helm</b></summary>
+
+```yaml
+# values.yaml
+builder:
+  enabled: true
+  existingSecret: "orbit-builder"   # a Secret with the key BUILDER_SHARED_SECRET
+```
+
+```bash
+kubectl create secret generic orbit-builder \
+  --from-literal=BUILDER_SHARED_SECRET="$(openssl rand -hex 32)"
+helm repo add zeeplabs https://zeeplabs.github.io/zeep-orbit/helm
+helm install zeep-orbit zeeplabs/zeep-orbit --values values.yaml
+```
+
+The chart renders the builder, the registry proxy, a PVC and NetworkPolicies, and sets `BUILDER_URL`, `BUILDER_SHARED_SECRET` and `BUILDER_NPM_REGISTRY` for you. It fails to render if neither `builder.existingSecret` nor `builder.sharedSecret` is set.
+
+</details>
+
+<details>
+<summary><b>Kustomize</b> (<code>k8s/builder</code>)</summary>
+
+```bash
+kubectl create secret generic zeep-orbit-builder-secret \
+  --from-literal=BUILDER_SHARED_SECRET="$(openssl rand -hex 32)"
+```
+
+```yaml
+# my-overlay/kustomization.yaml (outside k8s/)
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - ../k8s
+components:
+  - ../k8s/builder
+```
+
+```bash
+kubectl apply -k my-overlay
+```
+
+The manifests use the `:latest` tags of the builder and registry-proxy images; pin them in your overlay. `BUILDER_NPM_REGISTRY` is `http://zeep-orbit-registry-proxy:4873`.
+
+</details>
+
+If you run the builder and the registry proxy some other way (for example as services managed by Orbit itself), see the **`BUILDER_NPM_REGISTRY`** note in step 4.
+
+**3. Configure it in the dashboard** (superadmin, **Integrations**):
+
+1. **AI** tab: pick the model provider (`openai`, `openai_compatible` or `anthropic`), the model and the API key.
+2. **AI Builder** tab: turn **Enabled** on and set **both** token budgets (per session and per user per month) to a value greater than zero. With either at `0` the builder stays unavailable (`budget_not_configured`).
+
+**4. Check that it works.** The chat home of the dashboard offers to build a project when the builder is available. If it says unavailable, the reason is in [Troubleshooting](docs/en/ai-frontend-builder.md#troubleshooting). Two checks that save time:
+
+- Same `BUILDER_SHARED_SECRET` on Orbit and on the builder (a mismatch makes every request fail with `401`).
+- **`BUILDER_NPM_REGISTRY` must be the registry proxy's real Service name and port in your deployment.** The Compose name `registry-proxy` does not exist in Kubernetes. If the proxy runs as a service managed by Orbit, use that Service's name and port (it may be `80`, with no `:4873`). A wrong value makes `npm install` fail with `getaddrinfo ENOTFOUND registry-proxy`; since the builder probes the registry before an install, the assistant then stops instead of retrying.
+
+**5. Optional: GitHub sync.** Off by default (`github_sync`). When on, each project gets a private repository in your GitHub organization, one commit per turn on `orbit/work`, and `main` only moves on Publish. See [GitHub sync](docs/en/ai-frontend-builder.md#github-sync).
 
 ---
 
@@ -321,7 +412,7 @@ The AI Frontend Builder lets a user describe a frontend in a chat and watch it r
 - **No backend needed.** A project can also be a static site or landing page: choose **No backend (a site)** on the chat home. It starts from a site template with no backend app, no login and no stored data; a project can gain a backend later with **Add a backend** in the builder header (a new app or one of yours), though apps that save data are best started with a backend.
 - **Enable it** with `docker compose --profile builder up -d`, Helm `builder.enabled=true`, or the `k8s/builder` Kustomize Component.
 
-See [AI Frontend Builder](docs/docs/ai-frontend-builder.md) for the architecture, isolation model, sizing numbers, known limitations and troubleshooting.
+See [AI Frontend Builder](docs/en/ai-frontend-builder.md) for the architecture, isolation model, sizing numbers, known limitations and troubleshooting.
 
 ---
 
@@ -538,7 +629,7 @@ helm install zeep-orbit zeeplabs/zeep-orbit --values values.yaml
 
 #### AI Frontend Builder (optional)
 
-Off by default (`builder.enabled: false`): the chart renders no builder object. To enable it, set `builder.enabled: true` and provide `builder.existingSecret` (a Secret with the key `BUILDER_SHARED_SECRET`, at least 16 bytes) or `builder.sharedSecret`. The chart then adds the builder and registry-proxy Deployments, a PVC and NetworkPolicies, and sets `BUILDER_URL` on the Orbit pods. NetworkPolicies only take effect on a CNI that enforces them. Without Helm, use the `k8s/builder` Kustomize Component. See [AI Frontend Builder](docs/docs/ai-frontend-builder.md).
+Off by default (`builder.enabled: false`): the chart renders no builder object. To enable it, set `builder.enabled: true` and provide `builder.existingSecret` (a Secret with the key `BUILDER_SHARED_SECRET`, at least 16 bytes) or `builder.sharedSecret`. The chart then adds the builder and registry-proxy Deployments, a PVC and NetworkPolicies, and sets `BUILDER_URL` on the Orbit pods. NetworkPolicies only take effect on a CNI that enforces them. Without Helm, use the `k8s/builder` Kustomize Component. See [AI Frontend Builder](docs/en/ai-frontend-builder.md).
 
 #### Upgrading
 
@@ -573,12 +664,12 @@ on `latest` — that way `helm upgrade` alone triggers the rollout as expected.
 | Variable                     | Required | Description                                         |
 | ---------------------------- | -------- | --------------------------------------------------- |
 | `DATABASE_URL`               | Yes      | PostgreSQL connection string                        |
-| `DASHBOARD_BOOTSTRAP_SECRET` | Yes      | First-time admin setup secret                       |
+| `DASHBOARD_BOOTSTRAP_SECRET` | Yes      | First-time admin setup secret. Also the fallback key that encrypts credentials at rest when the specific keys below are unset |
 | `GOOGLE_CLIENT_ID`           | No       | Google OAuth Client ID (for dashboard login)        |
 | `GOOGLE_CLIENT_SECRET`       | No       | Google OAuth Client Secret                          |
 | `GOOGLE_REDIRECT_URL`        | No       | Google OAuth redirect URL                           |
 | `GOOGLE_ALLOWED_DOMAINS`     | No       | Comma-separated allowed email domains               |
-| `GOOGLE_OAUTH_ENCRYPTION_KEY` | No      | Encrypts Google OAuth client secrets at rest (defaults to `DASHBOARD_BOOTSTRAP_SECRET`) |
+| `GOOGLE_OAUTH_ENCRYPTION_KEY` | No      | Encrypts Google OAuth client secrets, GitHub App credentials, deploy provider API keys and frontend-app sync keys at rest (defaults to `DASHBOARD_BOOTSTRAP_SECRET`; if neither is set, saving them fails) |
 | `WEBHOOK_TOKEN_ENCRYPTION_KEY` | No     | Encrypts inbound webhook tokens at rest (defaults to `DASHBOARD_BOOTSTRAP_SECRET`; kept separate so rotating one doesn't invalidate the other) |
 | `AI_PROVIDER_ENCRYPTION_KEY` | No       | Encrypts the "Build with AI" AI provider API key at rest (defaults to `DASHBOARD_BOOTSTRAP_SECRET`; kept separate for independent rotation) |
 | `BRAND_THEME`                | No       | Default theme (azure, emerald, ruby, amber, orange) |
@@ -709,7 +800,7 @@ Code under `internal/enterprise/` and its frontend mirror
 [Zeep Orbit Enterprise Source License](internal/enterprise/LICENSE): free to
 read, study, and modify, but production use requires an active Enterprise
 License Key. See [LICENSING.md](LICENSING.md) for the model overview,
-[docs/docs/enterprise-licensing.md](docs/docs/enterprise-licensing.md) for a
+[docs/en/enterprise-licensing.md](docs/en/enterprise-licensing.md) for a
 product-facing explanation, and [COMMERCIAL_TERMS.md](COMMERCIAL_TERMS.md)
 for the subscription terms.
 

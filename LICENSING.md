@@ -12,6 +12,6 @@ Zeep Orbit uses a dual-license model.
   Enterprise License Key.
 
 Enterprise code is not open-source software as defined by the Open Source
-Initiative. See [`docs/docs/enterprise-licensing.md`](docs/docs/enterprise-licensing.md)
+Initiative. See [`docs/en/enterprise-licensing.md`](docs/en/enterprise-licensing.md)
 for a product-facing explanation, and [`COMMERCIAL_TERMS.md`](COMMERCIAL_TERMS.md)
 for the subscription terms.

@@ -12,6 +12,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strconv"
 
@@ -58,6 +59,7 @@ type githubTemplateRequest struct {
 func (h *GitHubTemplatesHandler) buildVerifiedClient(w http.ResponseWriter, r *http.Request) (*github.Client, bool) {
 	cfg, err := GetGitHubConfig(r.Context(), h.pool)
 	if err != nil {
+		log.Printf("github templates: read github config: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return nil, false
 	}
