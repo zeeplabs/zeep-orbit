@@ -687,6 +687,10 @@ func mapError(err error) (status int, code, msg string) {
 		{ErrNotDirectory, http.StatusUnprocessableEntity, "not_directory"},
 		{ErrNotRegular, http.StatusUnprocessableEntity, "not_regular"},
 		{ErrUnknownStep, http.StatusUnprocessableEntity, "unknown_step"},
+		// 424 is a 4xx on purpose: the agent shows the message to the model
+		// (so it stops and tells the user) instead of treating it as a builder
+		// outage. The details are logged by fail.
+		{ErrRegistryUnreachable, http.StatusFailedDependency, "registry_unreachable"},
 		{ErrInvalidPreviewBase, http.StatusUnprocessableEntity, "invalid_preview_base"},
 		{ErrInvalidSHA, http.StatusUnprocessableEntity, "invalid_sha"},
 		{ErrUnknownCommit, http.StatusUnprocessableEntity, "unknown_commit"},
@@ -718,7 +722,7 @@ func causeOf(err error) error {
 // fail writes the mapped error response, logging the real error for 5xx.
 func (s *Server) fail(w http.ResponseWriter, r *http.Request, sessionID string, err error) {
 	status, code, msg := mapError(err)
-	if status >= 500 {
+	if status >= 500 || code == "registry_unreachable" {
 		s.log.Error("builder request failed",
 			"route", r.Pattern, "session", sessionID, "code", code,
 			"error", err, "cause", causeOf(err))

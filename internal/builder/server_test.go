@@ -1194,6 +1194,7 @@ func TestMapError(t *testing.T) {
 		{"io hides cause", &OpError{Err: ErrIO, Path: "p", cause: errors.New("open /srv/work/x: permission denied")}, 500, "internal_error", "internal error"},
 		{"op log", &OpError{Err: ErrOpLog, cause: errors.New("disk full at /srv/work")}, 500, "internal_error", "internal error"},
 		{"git failed hides stderr", gitErr(ErrGitFailed, "commit-tree", errors.New("fatal: /srv/work/x")), 500, "internal_error", "internal error"},
+		{"registry unreachable is a 4xx the model sees, cause stays out", &OpError{Err: ErrRegistryUnreachable, Msg: registryUnreachableMsg, cause: errors.New("dial tcp: lookup registry-proxy on 10.43.0.10:53: no such host")}, 424, "registry_unreachable", registryUnreachableMsg},
 		{"exec start", &OpError{Err: ErrExecStart, cause: errors.New("fork /usr/bin/npm")}, 500, "internal_error", "internal error"},
 		{"unknown", errors.New("boom at /secret/path"), 500, "internal_error", "internal error"},
 	}
