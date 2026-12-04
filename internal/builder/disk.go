@@ -21,7 +21,7 @@ import (
 // DiskCheckInterval, and code running in a step can write outside its session
 // root (anywhere under the work dir, the npm cache, /tmp) because all sessions
 // run as the same user. A hard per-session limit needs a filesystem quota or a
-// volume per session; see the isolation notes in docs/docs/ai-frontend-builder.md.
+// volume per session; see the isolation notes in docs/en/ai-frontend-builder.md.
 
 // errSizeOver stops a directory walk as soon as the running total passes the
 // limit.
