@@ -26,8 +26,13 @@ make test
 Integration tests:
 
 ```bash
+DASHBOARD_BOOTSTRAP_SECRET=any-long-random-value \
 TEST_DATABASE_URL=postgres://user:pass@localhost/testdb go test -p 1 -parallel 4 ./...
 ```
+
+`DASHBOARD_BOOTSTRAP_SECRET` is also the fallback encryption key, and many integration tests save encrypted credentials or webhook tokens; without it they fail with `neither ... is set`. CI uses `ci-test-bootstrap-secret-not-for-prod` (`.github/workflows/reusable-ci.yml`).
+
+If you run a Postgres only for the tests with the repository's `docker-compose.yml`, note that Compose refuses any command (even `docker compose up db`) while `DASHBOARD_BOOTSTRAP_SECRET` is missing from `.env` or the environment; set it, or start the database with `docker run` instead.
 
 Integration tests skip automatically when `TEST_DATABASE_URL` is not set. They create isolated schemas with unique names and clean up after themselves.
 

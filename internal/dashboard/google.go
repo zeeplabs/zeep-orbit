@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -36,6 +37,14 @@ func NewGoogleOAuthHandler(pool *db.Pool, cfg *config.GoogleOAuthConfig) *Google
 // loadConfig returns the active Google OAuth config from DB (or env vars).
 func (h *GoogleOAuthHandler) loadConfig(ctx context.Context) *config.GoogleOAuthConfig {
 	resp, err := GetAuthProvider(ctx, h.pool, "google")
+	if err == nil && resp.Enabled && resp.DecryptFailed {
+		// The saved config (client, redirect URL, allowed domains) is
+		// unreadable. Falling back to the environment would drop the saved
+		// domain restriction, so Google login is off until the key is fixed
+		// or the config is saved again.
+		log.Printf("google oauth: saved config cannot be decrypted, login disabled")
+		return &config.GoogleOAuthConfig{}
+	}
 	if err != nil || !resp.Enabled || resp.Config == nil || string(resp.Config) == "{}" {
 		return config.LoadGoogleOAuthConfig()
 	}

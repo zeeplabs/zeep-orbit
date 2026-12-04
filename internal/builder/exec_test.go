@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,12 +41,15 @@ func writeExecScript(t *testing.T, dir, name, body string) string {
 func newExecFixture(t *testing.T, npmBody, npxBody string, mutate func(*ExecConfig)) *execFixture {
 	t.Helper()
 	dir := t.TempDir()
+	// A reachable fake registry: the install step probes it before running npm.
+	reg := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	t.Cleanup(reg.Close)
 	cfg := ExecConfig{
 		NpmPath:       writeExecScript(t, dir, "npm", npmBody),
 		NpxPath:       writeExecScript(t, dir, "npx", npxBody),
 		Path:          testExecPath,
 		Home:          dir,
-		NpmRegistry:   "http://registry.invalid:4873/",
+		NpmRegistry:   reg.URL + "/",
 		NpmCache:      filepath.Join(dir, "cache"),
 		MaxOutputTail: 4096,
 		WaitDelay:     200 * time.Millisecond,
@@ -182,7 +187,7 @@ func TestExecChildEnvIsAllowlisted(t *testing.T) {
 	for _, want := range []string{
 		"PATH=" + testExecPath,
 		"HOME=" + f.dir,
-		"npm_config_registry=http://registry.invalid:4873/",
+		"npm_config_registry=" + f.ex.cfg.NpmRegistry,
 		"npm_config_cache=" + filepath.Join(f.dir, "cache"),
 		"CI=true",
 		"npm_config_update_notifier=false",
@@ -880,5 +885,179 @@ func TestKeyedLockerReleasesEntries(t *testing.T) {
 	defer k.mu.Unlock()
 	if len(k.m) != 0 {
 		t.Fatalf("entries leaked: %d", len(k.m))
+	}
+}
+
+// registryProbeFixture is an executor whose npm records every run in ran, so a
+// test can tell whether the install step started npm at all.
+func registryProbeFixture(t *testing.T, registry string) (*execFixture, string) {
+	t.Helper()
+	var ran string
+	f := newExecFixture(t, "", "", func(c *ExecConfig) {
+		c.NpmRegistry = registry
+		c.RegistryCheckTimeout = 500 * time.Millisecond
+	})
+	ran = filepath.Join(f.dir, "npm-ran")
+	// Rewrite the fake npm now that the marker path is known.
+	writeExecScript(t, f.dir, "npm", "echo run >> "+ran+"\nexit 0")
+	return f, ran
+}
+
+func TestExecInstallStopsBeforeNpmWhenRegistryUnreachable(t *testing.T) {
+	// A closed local port: connection refused, the same shape as a Service that
+	// has no pod behind it. registry.invalid covers the DNS failure.
+	closed := httptest.NewServer(http.NotFoundHandler())
+	addr := closed.URL
+	closed.Close()
+	for name, registry := range map[string]string{
+		"connection refused": addr + "/",
+		"dns failure":        "http://registry-proxy.invalid:4873/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			f, ran := registryProbeFixture(t, registry)
+			start := time.Now()
+			_, err := f.ex.Run(context.Background(), f.root, StepInstall, "")
+			if !errors.Is(err, ErrRegistryUnreachable) {
+				t.Fatalf("err = %v, want ErrRegistryUnreachable", err)
+			}
+			if took := time.Since(start); took > 2*time.Second {
+				t.Fatalf("took %s, the probe must fail fast", took)
+			}
+			if n := countLines(t, ran); n != 0 {
+				t.Fatalf("npm ran %d time(s); it must not start when the registry is unreachable", n)
+			}
+			msg := err.Error()
+			if strings.Contains(msg, "registry-proxy") || strings.Contains(msg, "127.0.0.1") {
+				t.Fatalf("the message shown to the model leaks the host: %q", msg)
+			}
+			if !strings.Contains(msg, "Do not retry") {
+				t.Fatalf("message must tell the model to stop: %q", msg)
+			}
+		})
+	}
+}
+
+func TestExecInstallRegistryProbeAnswers(t *testing.T) {
+	cases := map[string]struct {
+		status  int
+		wantRun bool
+	}{
+		"200 ok":                    {http.StatusOK, true},
+		"404 still reachable":       {http.StatusNotFound, true},
+		"401 still reachable":       {http.StatusUnauthorized, true},
+		"502 proxy has no upstream": {http.StatusBadGateway, false},
+		"503 unavailable":           {http.StatusServiceUnavailable, false},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != "/healthz" {
+					t.Errorf("probe path = %q, want /healthz", r.URL.Path)
+				}
+				if r.Header.Get("Authorization") != "" {
+					t.Error("the probe must not send credentials")
+				}
+				w.WriteHeader(tc.status)
+			}))
+			defer srv.Close()
+			f, ran := registryProbeFixture(t, srv.URL+"/")
+			_, err := f.ex.Run(context.Background(), f.root, StepInstall, "")
+			if tc.wantRun {
+				if err != nil {
+					t.Fatal(err)
+				}
+				if n := countLines(t, ran); n != 1 {
+					t.Fatalf("npm ran %d time(s), want 1", n)
+				}
+				return
+			}
+			if !errors.Is(err, ErrRegistryUnreachable) {
+				t.Fatalf("err = %v, want ErrRegistryUnreachable", err)
+			}
+		})
+	}
+}
+
+func TestExecRegistryProbeOnlyBeforeInstall(t *testing.T) {
+	f, _ := registryProbeFixture(t, "http://registry-proxy.invalid:4873/")
+	writeExecScript(t, f.dir, "npx", "exit 0")
+	res, err := f.ex.Run(context.Background(), f.root, StepTypecheck, "")
+	if err != nil || res.ExitCode != 0 {
+		t.Fatalf("typecheck must not probe the registry: res=%+v err=%v", res, err)
+	}
+}
+
+func TestExecInstallWithoutRegistrySkipsProbe(t *testing.T) {
+	f, ran := registryProbeFixture(t, "")
+	if _, err := f.ex.Run(context.Background(), f.root, StepInstall, ""); err != nil {
+		t.Fatal(err)
+	}
+	if n := countLines(t, ran); n != 1 {
+		t.Fatalf("npm ran %d time(s), want 1", n)
+	}
+}
+
+func TestExecInstallProbeHonorsCallerCancel(t *testing.T) {
+	// The caller is cancelled only after the probe request reached the
+	// server, so the cancel is observed by the probe itself and not by the
+	// per-key lock that Run takes first (a context cancelled up front can win
+	// that select at random and never reach the probe).
+	arrived := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(arrived)
+		<-r.Context().Done()
+	}))
+	defer srv.Close()
+	f, ran := registryProbeFixture(t, srv.URL+"/")
+	f.ex.cfg.RegistryCheckTimeout = 30 * time.Second
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	errc := make(chan error, 1)
+	go func() {
+		_, err := f.ex.Run(ctx, f.root, StepInstall, "")
+		errc <- err
+	}()
+	select {
+	case <-arrived:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the probe request never reached the registry")
+	}
+	cancel()
+	select {
+	case err := <-errc:
+		if err == nil || errors.Is(err, ErrRegistryUnreachable) {
+			t.Fatalf("err = %v: a cancelled caller is not a registry outcome", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after the caller was cancelled")
+	}
+	if _, statErr := os.Stat(ran); statErr == nil {
+		t.Fatal("npm must not run after the probe was cancelled")
+	}
+}
+
+// The npm child gets no proxy variables (childEnv), so the registry probe must
+// not use one either, or it would report on a different path than npm takes.
+func TestRegistryProbeClient_IgnoresProxyEnvironment(t *testing.T) {
+	t.Setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+	t.Setenv("HTTPS_PROXY", "http://proxy.invalid:3128")
+
+	c := registryProbeClient()
+	tr, ok := c.Transport.(*http.Transport)
+	if !ok {
+		t.Fatalf("expected an *http.Transport, got %T", c.Transport)
+	}
+	req, err := http.NewRequest(http.MethodGet, "http://registry.example/healthz", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tr.Proxy != nil {
+		if u, _ := tr.Proxy(req); u != nil {
+			t.Fatalf("expected the probe to bypass the environment proxy, it would use %s", u)
+		}
+	}
+	if c.CheckRedirect == nil {
+		t.Fatal("expected the probe not to follow redirects")
 	}
 }

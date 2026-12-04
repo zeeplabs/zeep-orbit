@@ -29,22 +29,27 @@ jobs:
 
       - name: Build Docs
         working-directory: docs
+        env:
+          # GitHub Pages serves the site under /zeep-orbit/. Drop both when the
+          # docs move to their own host (Cloudflare): the default base is "/".
+          DOCS_BASE: /zeep-orbit/
+          DOCS_SITE_URL: https://zeeplabs.github.io
         run: |
           npm ci
           npm run build
 
       - name: Package Helm chart
         run: |
-          helm package charts/zeep-orbit --destination docs/build/helm
+          helm package charts/zeep-orbit --destination docs/.vitepress/dist/helm
 
       - name: Generate Helm repo index
         run: |
-          helm repo index docs/build/helm --url https://zeeplabs.github.io/zeep-orbit/helm
+          helm repo index docs/.vitepress/dist/helm --url https://zeeplabs.github.io/zeep-orbit/helm
 
       - name: Upload
         uses: actions/upload-pages-artifact@v3
         with:
-          path: docs/build
+          path: docs/.vitepress/dist
 
   deploy:
     runs-on: ubuntu-latest

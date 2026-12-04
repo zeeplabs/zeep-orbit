@@ -122,7 +122,10 @@ probes:
 secrets:
   # (obrigatório) PostgreSQL connection string
   databaseUrl: ""
-  # (obrigatório) Secret usado no bootstrap inicial do dashboard
+  # Secret do bootstrap inicial do dashboard. Também é a chave que cifra as
+  # credenciais gravadas pelo dashboard (Google OAuth, GitHub App, provedor de
+  # deploy). Vazio, o chart renderiza e instala, mas o bootstrap responde 503 e
+  # salvar essas credenciais falha. O NOTES.txt avisa quando está vazio.
   dashboardBootstrapSecret: ""
   # google:
   #   clientId: "..."
