@@ -77,6 +77,7 @@ The repository's `docker-compose.yml` defines the `builder` and `registry-proxy`
 In `.env`:
 
 ```bash
+DASHBOARD_BOOTSTRAP_SECRET=<a long random value, from your secret store>
 BUILDER_URL=http://builder:8081
 BUILDER_SHARED_SECRET=<at least 16 bytes, from your secret store>
 ```

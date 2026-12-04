@@ -9,7 +9,7 @@ title: Configuration
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `DATABASE_URL` | ✅ | PostgreSQL connection string |
-| `DASHBOARD_BOOTSTRAP_SECRET` | ✅ | First-time admin setup secret |
+| `DASHBOARD_BOOTSTRAP_SECRET` | ✅ | First-time admin setup secret. Also the fallback key that encrypts credentials at rest (Google OAuth, GitHub App, deploy provider keys, frontend-app sync keys) when `GOOGLE_OAUTH_ENCRYPTION_KEY` is unset; if neither is set, saving them fails |
 | `GOOGLE_CLIENT_ID` | ❌ | Google OAuth Client ID (dashboard login) |
 | `GOOGLE_CLIENT_SECRET` | ❌ | Google OAuth Client Secret |
 | `GOOGLE_REDIRECT_URL` | ❌ | Google OAuth redirect URL |
