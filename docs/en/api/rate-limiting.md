@@ -22,6 +22,10 @@ Enable rate limiting in the Dashboard under the **API** tab when creating/editin
 - Rate limit is reset after 60 seconds of inactivity from that IP
 - Works on all `/{app}/*` routes (CRUD, auth, files)
 
+::: info
+The rate limit is per pod. With N replicas, the effective limit is up to N × the configured value. See [Deployment](/en/deployment).
+:::
+
 ## Example
 
 ```bash
