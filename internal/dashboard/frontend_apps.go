@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -440,6 +441,7 @@ func (h *FrontendAppsHandler) RevealKey(w http.ResponseWriter, r *http.Request) 
 
 	privateKey, err := crypto.Decrypt(sc.PrivateKeyEncrypted)
 	if err != nil {
+		log.Printf("frontend app sync reveal: decrypt private key: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
