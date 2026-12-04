@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="../docs/static/img/orbit-logo.png" alt="Zeep Orbit" width="200" />
+  <img src="../docs/public/img/orbit-logo.png" alt="Zeep Orbit" width="200" />
   <p><strong>Vibe coding do jeito certo: apps criados por IA sobre um backend de verdade.</strong></p>
 
   <p>
@@ -22,7 +22,7 @@
 **Zeep Orbit** é uma plataforma open-source e self-hosted para criar apps com IA do jeito certo. Defina o schema do banco de dados e ganhe um backend de verdade para cada app — schema PostgreSQL isolado, API REST, autenticação, row-level security e webhooks. Depois descreva o frontend em um chat e deixe a IA construí-lo, já conectado a esse backend, e publique com domínio customizado — ou conecte um frontend que você já tem. Tudo de um único dashboard. Sem serviços externos, sem lock-in. Sua infraestrutura, seus dados.
 
 <p align="center">
-  <img src="../docs/static/img/diagram.svg" alt="Diagrama de Arquitetura" width="800" />
+  <img src="../docs/public/img/diagram.svg" alt="Diagrama de Arquitetura" width="800" />
 </p>
 
 ```bash
@@ -168,7 +168,7 @@ Depois acesse **http://localhost:8080/dashboard** para fazer a configuração in
 
 > **Nota:** Se o PostgreSQL estiver rodando na máquina host (não em outro container), use `host.docker.internal` no lugar de `localhost` no `DATABASE_URL`.
 
-> **AI Frontend Builder (opcional):** desligado por padrão. Para habilitar, use o `docker-compose.yml` do repositório (ele faz o build das imagens do builder), defina `BUILDER_URL=http://builder:8081` e `BUILDER_SHARED_SECRET` (no mínimo 16 bytes) no `.env` e suba com `docker compose --profile builder up -d`. Veja [AI Frontend Builder](../docs/docs/ai-frontend-builder.md).
+> **AI Frontend Builder (opcional):** desligado por padrão. Para habilitar, use o `docker-compose.yml` do repositório (ele faz o build das imagens do builder), defina `BUILDER_URL=http://builder:8081` e `BUILDER_SHARED_SECRET` (no mínimo 16 bytes) no `.env` e suba com `docker compose --profile builder up -d`. Veja [AI Frontend Builder](../docs/en/ai-frontend-builder.md).
 
 ### Binário
 
@@ -189,7 +189,7 @@ helm install zeep-orbit zeeplabs/zeep-orbit \
 
 ### AI Frontend Builder, passo a passo
 
-Desligado por padrão. Três peças trabalham juntas: o **Orbit**, o **builder** (executa o código gerado, isolado e sem internet) e o **registry proxy** (a única saída do builder, para o npm). O Orbit e o builder compartilham um segredo, `BUILDER_SHARED_SECRET`. Referência completa: [AI Frontend Builder](../docs/docs/ai-frontend-builder.md).
+Desligado por padrão. Três peças trabalham juntas: o **Orbit**, o **builder** (executa o código gerado, isolado e sem internet) e o **registry proxy** (a única saída do builder, para o npm). O Orbit e o builder compartilham um segredo, `BUILDER_SHARED_SECRET`. Referência completa: [AI Frontend Builder](../docs/en/ai-frontend-builder.md).
 
 **1. Gere o segredo compartilhado** (no mínimo 16 bytes; guarde no seu cofre de segredos, nunca no git):
 
@@ -269,12 +269,12 @@ Se você roda o builder e o registry proxy de outra forma (por exemplo, como ser
 1. Aba **AI**: escolha o provedor de modelo (`openai`, `openai_compatible` ou `anthropic`), o modelo e a chave de API.
 2. Aba **AI Builder**: ligue **Enabled** e defina **os dois** limites de tokens (por sessão e por usuário por mês) com um valor maior que zero. Com qualquer um em `0`, o builder fica indisponível (`budget_not_configured`).
 
-**4. Confira se funciona.** A home de chat do dashboard oferece criar um projeto quando o builder está disponível. Se aparecer indisponível, o motivo está em [Troubleshooting](../docs/docs/ai-frontend-builder.md#troubleshooting). Duas conferências que economizam tempo:
+**4. Confira se funciona.** A home de chat do dashboard oferece criar um projeto quando o builder está disponível. Se aparecer indisponível, o motivo está em [Troubleshooting](../docs/en/ai-frontend-builder.md#troubleshooting). Duas conferências que economizam tempo:
 
 - O mesmo `BUILDER_SHARED_SECRET` no Orbit e no builder (valores diferentes fazem toda requisição falhar com `401`).
 - **`BUILDER_NPM_REGISTRY` precisa ser o nome e a porta reais do Service do registry proxy no seu deploy.** O nome do Compose, `registry-proxy`, não existe no Kubernetes. Se o proxy roda como serviço gerenciado pelo Orbit, use o nome e a porta desse Service (pode ser `80`, sem `:4873`). Um valor errado faz o `npm install` falhar com `getaddrinfo ENOTFOUND registry-proxy`; como o builder testa o registry antes de um install, o assistente para em vez de tentar de novo.
 
-**5. Opcional: GitHub sync.** Desligado por padrão (`github_sync`). Ligado, cada projeto ganha um repositório privado na sua organização do GitHub, um commit por turno em `orbit/work`, e a `main` só avança no Publish. Veja [GitHub sync](../docs/docs/ai-frontend-builder.md#github-sync).
+**5. Opcional: GitHub sync.** Desligado por padrão (`github_sync`). Ligado, cada projeto ganha um repositório privado na sua organização do GitHub, um commit por turno em `orbit/work`, e a `main` só avança no Publish. Veja [GitHub sync](../docs/en/ai-frontend-builder.md#github-sync).
 
 ---
 
@@ -409,7 +409,7 @@ O AI Frontend Builder permite que um usuário descreva um frontend em um chat e 
 - **Sem backend, quando não precisa.** Um projeto também pode ser um site estático ou landing page: escolha **No backend (a site)** na home do chat. Ele começa de um template de site, sem app backend, sem login e sem dados salvos; um projeto pode ganhar um backend depois com **Adicionar backend** no cabeçalho do builder (um app novo ou um dos seus), embora apps que guardam dados sejam melhor iniciados já com backend.
 - **Para habilitar**, use `docker compose --profile builder up -d`, `builder.enabled=true` no Helm ou o Component Kustomize `k8s/builder`.
 
-Veja [AI Frontend Builder](../docs/docs/ai-frontend-builder.md) para a arquitetura, o modelo de isolamento, os números de dimensionamento, as limitações conhecidas e o troubleshooting.
+Veja [AI Frontend Builder](../docs/en/ai-frontend-builder.md) para a arquitetura, o modelo de isolamento, os números de dimensionamento, as limitações conhecidas e o troubleshooting.
 
 ---
 
@@ -626,7 +626,7 @@ helm install zeep-orbit zeeplabs/zeep-orbit --values values.yaml
 
 #### AI Frontend Builder (opcional)
 
-Desligado por padrão (`builder.enabled: false`): o chart não renderiza nenhum objeto do builder. Para habilitar, defina `builder.enabled: true` e informe `builder.existingSecret` (um Secret com a chave `BUILDER_SHARED_SECRET`, no mínimo 16 bytes) ou `builder.sharedSecret`. O chart então adiciona os Deployments do builder e do registry-proxy, um PVC e NetworkPolicies, e define `BUILDER_URL` nos pods do Orbit. As NetworkPolicies só têm efeito em um CNI que as aplique. Sem Helm, use o Component Kustomize `k8s/builder`. Veja [AI Frontend Builder](../docs/docs/ai-frontend-builder.md).
+Desligado por padrão (`builder.enabled: false`): o chart não renderiza nenhum objeto do builder. Para habilitar, defina `builder.enabled: true` e informe `builder.existingSecret` (um Secret com a chave `BUILDER_SHARED_SECRET`, no mínimo 16 bytes) ou `builder.sharedSecret`. O chart então adiciona os Deployments do builder e do registry-proxy, um PVC e NetworkPolicies, e define `BUILDER_URL` nos pods do Orbit. As NetworkPolicies só têm efeito em um CNI que as aplique. Sem Helm, use o Component Kustomize `k8s/builder`. Veja [AI Frontend Builder](../docs/en/ai-frontend-builder.md).
 
 #### Atualizando
 
@@ -795,7 +795,7 @@ O código em `internal/enterprise/` e seu espelho de frontend
 [Zeep Orbit Enterprise Source License](../internal/enterprise/LICENSE):
 livre para ler, estudar e modificar, mas uso em produção exige uma Chave de
 Licença Enterprise ativa. Veja [LICENSING.md](../LICENSING.md) para o
-overview do modelo, [docs/docs/enterprise-licensing.md](../docs/docs/enterprise-licensing.md)
+overview do modelo, [docs/en/enterprise-licensing.md](../docs/en/enterprise-licensing.md)
 para uma explicação orientada a produto, e [COMMERCIAL_TERMS.md](../COMMERCIAL_TERMS.md)
 para os termos de assinatura.
 

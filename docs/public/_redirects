@@ -1,0 +1,6 @@
+# Cloudflare Workers assets / Pages. GitHub Pages ignores this file.
+# "/" and the pre-locale Docusaurus URLs (/docs/...) go to the English pages.
+/                  /en                301
+/docs              /en                301
+/docs/intro        /en                301
+/docs/*            /en/:splat         301
