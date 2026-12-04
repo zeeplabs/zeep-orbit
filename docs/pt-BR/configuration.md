@@ -9,7 +9,7 @@ title: Configuração
 | Variável | Obrigatória | Descrição |
 |----------|-------------|-----------|
 | `DATABASE_URL` | ✅ | String de conexão do PostgreSQL |
-| `DASHBOARD_BOOTSTRAP_SECRET` | ✅ | Segredo da configuração inicial do admin |
+| `DASHBOARD_BOOTSTRAP_SECRET` | ✅ | Segredo da configuração inicial do admin. Também é a chave de fallback que criptografa credenciais em repouso (Google OAuth, GitHub App, chaves de provedores de deploy, chaves de sync dos frontend apps) quando `GOOGLE_OAUTH_ENCRYPTION_KEY` não está definida; se nenhuma das duas estiver definida, salvá-las falha |
 | `GOOGLE_CLIENT_ID` | ❌ | Client ID do Google OAuth (login no dashboard) |
 | `GOOGLE_CLIENT_SECRET` | ❌ | Client Secret do Google OAuth |
 | `GOOGLE_REDIRECT_URL` | ❌ | URL de redirecionamento do Google OAuth |

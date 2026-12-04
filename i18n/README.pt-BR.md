@@ -168,7 +168,7 @@ Depois acesse **http://localhost:8080/dashboard** para fazer a configuração in
 
 > **Nota:** Se o PostgreSQL estiver rodando na máquina host (não em outro container), use `host.docker.internal` no lugar de `localhost` no `DATABASE_URL`.
 
-> **AI Frontend Builder (opcional):** desligado por padrão. Para habilitar, use o `docker-compose.yml` do repositório (ele faz o build das imagens do builder), defina `BUILDER_URL=http://builder:8081` e `BUILDER_SHARED_SECRET` (no mínimo 16 bytes) no `.env` e suba com `docker compose --profile builder up -d`. Veja [AI Frontend Builder](../docs/en/ai-frontend-builder.md).
+> **AI Frontend Builder (opcional):** desligado por padrão. Para habilitar, use o `docker-compose.yml` do repositório (ele faz o build das imagens do builder), defina `DASHBOARD_BOOTSTRAP_SECRET`, `BUILDER_URL=http://builder:8081` e `BUILDER_SHARED_SECRET` (no mínimo 16 bytes) no `.env` e suba com `docker compose --profile builder up -d`. Veja [AI Frontend Builder](../docs/en/ai-frontend-builder.md).
 
 ### Binário
 
@@ -661,12 +661,12 @@ Em produção, fixe `image.tag` ou `image.digest` no seu `values.yaml` em vez de
 | Variável                     | Obrigatória | Descrição                                           |
 | ---------------------------- | ----------- | --------------------------------------------------- |
 | `DATABASE_URL`               | Sim         | String de conexão PostgreSQL                        |
-| `DASHBOARD_BOOTSTRAP_SECRET` | Sim         | Segredo para setup inicial do admin                 |
+| `DASHBOARD_BOOTSTRAP_SECRET` | Sim         | Segredo para setup inicial do admin. Também é a chave de fallback que criptografa credenciais em repouso quando as chaves específicas não estão definidas |
 | `GOOGLE_CLIENT_ID`           | Não         | Google OAuth Client ID (para login no dashboard)    |
 | `GOOGLE_CLIENT_SECRET`       | Não         | Google OAuth Client Secret                          |
 | `GOOGLE_REDIRECT_URL`        | Não         | URL de redirect do Google OAuth                     |
 | `GOOGLE_ALLOWED_DOMAINS`     | Não         | Domínios de email permitidos (separados por vírgula) |
-| `GOOGLE_OAUTH_ENCRYPTION_KEY` | Não        | Criptografa o Google OAuth client secret em repouso (padrão: `DASHBOARD_BOOTSTRAP_SECRET`) |
+| `GOOGLE_OAUTH_ENCRYPTION_KEY` | Não        | Criptografa em repouso os client secrets do Google OAuth, as credenciais do GitHub App, as API keys dos provedores de deploy e as chaves de sync dos frontend apps (padrão: `DASHBOARD_BOOTSTRAP_SECRET`; se nenhuma estiver definida, salvá-las falha) |
 | `WEBHOOK_TOKEN_ENCRYPTION_KEY` | Não        | Criptografa os tokens de webhook inbound em repouso (padrão: `DASHBOARD_BOOTSTRAP_SECRET`; separada de propósito, para rotacionar uma sem invalidar a outra) |
 | `BRAND_THEME`                | Não         | Tema padrão (azure, emerald, ruby, amber, orange)   |
 | `BRAND_COMPANY_NAME`         | Não         | Nome da empresa para white-label                    |

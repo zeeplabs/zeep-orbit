@@ -170,7 +170,7 @@ Then visit **http://localhost:8080/dashboard** to complete the first-time setup.
 
 > **Note:** If PostgreSQL is running on the host machine (not in another container), use `host.docker.internal` instead of `localhost` in `DATABASE_URL`.
 
-> **AI Frontend Builder (optional):** off by default. To enable it, use the repository's `docker-compose.yml` (it builds the builder images), set `BUILDER_URL=http://builder:8081` and `BUILDER_SHARED_SECRET` (at least 16 bytes) in `.env`, and start with `docker compose --profile builder up -d`. See [AI Frontend Builder](docs/en/ai-frontend-builder.md).
+> **AI Frontend Builder (optional):** off by default. To enable it, use the repository's `docker-compose.yml` (it builds the builder images), set `DASHBOARD_BOOTSTRAP_SECRET`, `BUILDER_URL=http://builder:8081` and `BUILDER_SHARED_SECRET` (at least 16 bytes) in `.env`, and start with `docker compose --profile builder up -d`. See [AI Frontend Builder](docs/en/ai-frontend-builder.md).
 
 ### Binary
 
@@ -664,12 +664,12 @@ on `latest` — that way `helm upgrade` alone triggers the rollout as expected.
 | Variable                     | Required | Description                                         |
 | ---------------------------- | -------- | --------------------------------------------------- |
 | `DATABASE_URL`               | Yes      | PostgreSQL connection string                        |
-| `DASHBOARD_BOOTSTRAP_SECRET` | Yes      | First-time admin setup secret                       |
+| `DASHBOARD_BOOTSTRAP_SECRET` | Yes      | First-time admin setup secret. Also the fallback key that encrypts credentials at rest when the specific keys below are unset |
 | `GOOGLE_CLIENT_ID`           | No       | Google OAuth Client ID (for dashboard login)        |
 | `GOOGLE_CLIENT_SECRET`       | No       | Google OAuth Client Secret                          |
 | `GOOGLE_REDIRECT_URL`        | No       | Google OAuth redirect URL                           |
 | `GOOGLE_ALLOWED_DOMAINS`     | No       | Comma-separated allowed email domains               |
-| `GOOGLE_OAUTH_ENCRYPTION_KEY` | No      | Encrypts Google OAuth client secrets at rest (defaults to `DASHBOARD_BOOTSTRAP_SECRET`) |
+| `GOOGLE_OAUTH_ENCRYPTION_KEY` | No      | Encrypts Google OAuth client secrets, GitHub App credentials, deploy provider API keys and frontend-app sync keys at rest (defaults to `DASHBOARD_BOOTSTRAP_SECRET`; if neither is set, saving them fails) |
 | `WEBHOOK_TOKEN_ENCRYPTION_KEY` | No     | Encrypts inbound webhook tokens at rest (defaults to `DASHBOARD_BOOTSTRAP_SECRET`; kept separate so rotating one doesn't invalidate the other) |
 | `AI_PROVIDER_ENCRYPTION_KEY` | No       | Encrypts the "Build with AI" AI provider API key at rest (defaults to `DASHBOARD_BOOTSTRAP_SECRET`; kept separate for independent rotation) |
 | `BRAND_THEME`                | No       | Default theme (azure, emerald, ruby, amber, orange) |
