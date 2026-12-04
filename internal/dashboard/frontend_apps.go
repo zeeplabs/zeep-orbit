@@ -3,7 +3,9 @@ package dashboard
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"regexp"
 	"strconv"
@@ -35,6 +37,11 @@ type FrontendAppsHandler struct {
 	pool *db.Pool
 
 	httpClient *http.Client
+
+	// newDeployProvider overrides how attemptDeploy builds the deploy provider.
+	// nil in production (the Render provider); the AI Frontend Builder's
+	// publish (builder_publish.go) and tests inject a fake.
+	newDeployProvider DeployProviderFactory
 }
 
 func NewFrontendAppsHandler(pool *db.Pool) *FrontendAppsHandler {
@@ -128,6 +135,9 @@ func (h *FrontendAppsHandler) Create(w http.ResponseWriter, r *http.Request) {
 
 	cfg, err := GetGitHubConfig(r.Context(), h.pool)
 	if err != nil || cfg == nil || cfg.InstallationID == nil {
+		if err != nil {
+			log.Printf("frontend apps: read github config: %v", err)
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "github not connected"})
 		return
 	}
@@ -257,6 +267,9 @@ func (h *FrontendAppsHandler) Retry(w http.ResponseWriter, r *http.Request) {
 
 	cfg, err := GetGitHubConfig(r.Context(), h.pool)
 	if err != nil || cfg == nil || cfg.InstallationID == nil {
+		if err != nil {
+			log.Printf("frontend apps: read github config: %v", err)
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "github not connected"})
 		return
 	}
@@ -435,6 +448,7 @@ func (h *FrontendAppsHandler) RevealKey(w http.ResponseWriter, r *http.Request) 
 
 	privateKey, err := crypto.Decrypt(sc.PrivateKeyEncrypted)
 	if err != nil {
+		log.Printf("frontend app sync reveal: decrypt private key: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -476,6 +490,9 @@ func (h *FrontendAppsHandler) SyncRetry(w http.ResponseWriter, r *http.Request) 
 
 	client, err := h.buildClient(r.Context())
 	if err != nil {
+		if !errors.Is(err, errGitHubNotConnected) {
+			log.Printf("frontend apps: build github client: %v", err)
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "github not connected"})
 		return
 	}
@@ -524,6 +541,9 @@ func (h *FrontendAppsHandler) SyncRegenerate(w http.ResponseWriter, r *http.Requ
 
 	client, err := h.buildClient(r.Context())
 	if err != nil {
+		if !errors.Is(err, errGitHubNotConnected) {
+			log.Printf("frontend apps: build github client: %v", err)
+		}
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "github not connected"})
 		return
 	}
@@ -552,10 +572,18 @@ func (h *FrontendAppsHandler) audit(ctx context.Context, userID, userEmail, acti
 	_ = InsertAuditLog(ctx, h.pool, userID, userEmail, action, resourceType, resourceID, resourceName, metadata, ip)
 }
 
+// errGitHubNotConnected is returned by buildClient when no GitHub App
+// installation is saved. It used to come back as (nil, nil), which callers
+// that only checked err then used as a client.
+var errGitHubNotConnected = errors.New("github not connected")
+
 func (h *FrontendAppsHandler) buildClient(ctx context.Context) (*github.Client, error) {
 	cfg, err := GetGitHubConfig(ctx, h.pool)
-	if err != nil || cfg == nil || cfg.InstallationID == nil {
+	if err != nil {
 		return nil, err
+	}
+	if cfg == nil || cfg.InstallationID == nil {
+		return nil, errGitHubNotConnected
 	}
 	return github.NewClient(github.AppConfig{
 		AppID:          cfg.AppID,
@@ -612,7 +640,11 @@ func (h *FrontendAppsHandler) attemptDeploy(ctx context.Context, app *FrontendAp
 		return
 	}
 
-	provider, err := buildDeployProvider(ctx, dcfg)
+	build := buildDeployProvider
+	if h.newDeployProvider != nil {
+		build = h.newDeployProvider
+	}
+	provider, err := build(ctx, dcfg)
 	if err != nil {
 		_, _ = UpdateFrontendAppDeploy(ctx, h.pool, app.ID, "", "", "failed", err.Error())
 		return
@@ -771,6 +803,7 @@ func (h *FrontendAppsHandler) SetCustomDomain(w http.ResponseWriter, r *http.Req
 
 	provider, err := buildDeployProvider(r.Context(), dcfg)
 	if err != nil {
+		log.Printf("frontend apps: build deploy provider: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}

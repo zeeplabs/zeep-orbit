@@ -85,11 +85,13 @@ func (h *DeployProviderConfigHandler) UpsertConfig(w http.ResponseWriter, r *htt
 
 	encrypted, err := crypto.Encrypt(body.APIKey)
 	if err != nil {
+		log.Printf("deploy provider: encrypt api key: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
 
 	if err := UpsertDeployProviderConfig(r.Context(), h.pool, "render", encrypted, body.RenderProjectID, body.RenderEnvironmentID, body.BaseDomain); err != nil {
+		log.Printf("deploy provider: save config: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -269,6 +271,7 @@ func (h *DeployProviderConfigHandler) UpdateFields(w http.ResponseWriter, r *htt
 		}
 		encrypted, err := crypto.Encrypt(body.APIKey)
 		if err != nil {
+			log.Printf("deploy provider: encrypt api key: %v", err)
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 			return
 		}
@@ -283,6 +286,7 @@ func (h *DeployProviderConfigHandler) UpdateFields(w http.ResponseWriter, r *htt
 	}
 
 	if err := UpsertDeployProviderConfig(r.Context(), h.pool, "render", apiKeyEncrypted, body.RenderProjectID, body.RenderEnvironmentID, body.BaseDomain); err != nil {
+		log.Printf("deploy provider: save config: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}

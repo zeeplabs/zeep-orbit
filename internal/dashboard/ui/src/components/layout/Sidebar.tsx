@@ -3,10 +3,12 @@ import { NavLink } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { Icon } from '@/components/ui/icon'
 import { useCurrentRole } from '@/lib/useCurrentRole'
+import { useBuilderStatus } from '@/lib/api'
 import { hasPlatformPermission } from '@/lib/permissions'
 import { Tooltip, TooltipTrigger, TooltipContent, TooltipProvider } from '@/components/ui/tooltip'
 import { Separator } from '@/components/ui/separator'
 import { NAV_SECTIONS, NavItemDef } from './nav'
+import { ModeSwitch } from './ModeSwitch'
 import orbitWordmark from '@/assets/images/logo/orbit-transparent.png'
 
 function label(key: string, t: (k: string) => string): string {
@@ -98,26 +100,33 @@ interface SidebarProps {
 export function Sidebar({ companyName, banner, footer }: SidebarProps) {
   const { t } = useTranslation()
   const role = useCurrentRole()
+  // The simple interface needs the AI builder: without it the switch would lead nowhere (HCH-20).
+  const builderAvailable = useBuilderStatus().data?.available === true
 
   // SPEC_DEVIATION: design.md didn't cover the logo/company-name block's
   // fate at 72px tablet width. A horizontal wordmark + company name can't
   // fit an icon-only rail, so both are hidden below `lg` (desktop) rather
   // than introducing a new icon-only logo asset not requested in scope.
   return (
-    <aside className="sticky top-0 h-screen flex-col border-r border-[var(--border)] bg-[var(--surface)] px-3.5 py-5 hidden md:flex md:w-[72px] lg:w-[264px]">
-      <div className="mb-4 hidden items-center gap-2.5 px-2 lg:flex">
+    // Layout: logo, company name, banner, mode switch and footer are fixed (shrink-0); only the nav
+    // scrolls, with a soft scrollbar. Flex children shrink by default, so on a short window the
+    // company name collapsed to zero height, the footer ran past the window and the menu never
+    // scrolled. If even the fixed parts do not fit (a very short window) the whole sidebar scrolls.
+    <aside className="soft-scroll sticky top-0 h-screen flex-col overflow-y-auto border-r border-[var(--border)] bg-[var(--surface)] px-3.5 py-5 hidden md:flex md:w-[72px] lg:w-[264px]">
+      <div className="mb-4 hidden shrink-0 items-center gap-2.5 px-2 lg:flex">
         <div className="flex items-start min-w-0 flex-col">
           <img src={orbitWordmark} alt="Orbit" className="mb-0.5 h-[20px] w-auto object-contain" />
           <span className="text-[12px] text-[var(--text-tertiary)]">{t('app.subtitle')}</span>
         </div>
       </div>
 
-      <div className="mb-4 hidden truncate px-2 text-[13px] font-semibold text-[var(--text-secondary)] lg:block">
+      <div className="mb-4 hidden shrink-0 truncate px-2 text-[13px] font-semibold text-[var(--text-secondary)] lg:block">
         {companyName}
       </div>
-      <div className="mb-4 border-t border-[var(--border)]" />
+      <div className="mb-4 shrink-0 border-t border-[var(--border)]" />
 
-      <nav className="flex flex-1 flex-col gap-4">
+      {/* -mx-1/px-1 leave room for the focus ring of a link at the scroller's edge, which overflow would clip. */}
+      <nav className="soft-scroll -mx-1 flex min-h-[112px] flex-1 flex-col gap-4 overflow-y-auto px-1">
         {NAV_SECTIONS.map((section) => ({
           section,
           visible: section.items.filter(
@@ -143,9 +152,14 @@ export function Sidebar({ companyName, banner, footer }: SidebarProps) {
           ))}
       </nav>
 
-      {banner}
+      {banner && <div className="shrink-0">{banner}</div>}
 
-      {footer}
+      {/* The label hides on the 72px tablet rail like the other sidebar labels; the switch keeps its aria-label. */}
+      {builderAvailable && (
+        <ModeSwitch advanced className="mb-3 shrink-0 px-2 md:justify-center lg:justify-start" labelClassName="hidden lg:inline" />
+      )}
+
+      <div className="shrink-0">{footer}</div>
     </aside>
   )
 }

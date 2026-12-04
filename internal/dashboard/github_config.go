@@ -16,6 +16,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -84,6 +85,7 @@ func (h *GitHubConfigHandler) UpsertConfig(w http.ResponseWriter, r *http.Reques
 
 	existing, err := GetGitHubConfig(r.Context(), h.pool)
 	if err != nil {
+		log.Printf("github config: read stored config before save: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -120,12 +122,14 @@ func (h *GitHubConfigHandler) UpsertConfig(w http.ResponseWriter, r *http.Reques
 		WebhookSecret: body.WebhookSecret,
 	}
 	if err := UpsertGitHubConfig(r.Context(), h.pool, input); err != nil {
+		log.Printf("github config: save: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
 
 	saved, err := GetGitHubConfig(r.Context(), h.pool)
 	if err != nil || saved == nil {
+		log.Printf("github config: reload after save: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -166,6 +170,7 @@ func (h *GitHubConfigHandler) GetConfig(w http.ResponseWriter, r *http.Request) 
 
 	cfg, err := GetGitHubConfig(r.Context(), h.pool)
 	if err != nil {
+		log.Printf("github config: read: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -191,6 +196,7 @@ func (h *GitHubConfigHandler) Status(w http.ResponseWriter, r *http.Request) {
 
 	cfg, err := GetGitHubConfig(r.Context(), h.pool)
 	if err != nil {
+		log.Printf("github status: read config: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -211,6 +217,7 @@ func (h *GitHubConfigHandler) Status(w http.ResponseWriter, r *http.Request) {
 	})
 	result, err := client.Status(r.Context())
 	if err != nil {
+		log.Printf("github status: query: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -238,6 +245,7 @@ func (h *GitHubConfigHandler) InstallStart(w http.ResponseWriter, r *http.Reques
 
 	cfg, err := GetGitHubConfig(r.Context(), h.pool)
 	if err != nil {
+		log.Printf("github install: read config: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -248,6 +256,7 @@ func (h *GitHubConfigHandler) InstallStart(w http.ResponseWriter, r *http.Reques
 
 	state, err := signGitHubState([]byte(cfg.PrivateKey))
 	if err != nil {
+		log.Printf("github install: sign state: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -306,6 +315,7 @@ func (h *GitHubConfigHandler) InstallCallback(w http.ResponseWriter, r *http.Req
 
 	installedAt := time.Now()
 	if err := UpdateGitHubInstallation(r.Context(), h.pool, installationID, orgLogin, installedAt); err != nil {
+		log.Printf("github install callback: update installation: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
@@ -339,6 +349,7 @@ func (h *GitHubConfigHandler) DeleteConfig(w http.ResponseWriter, r *http.Reques
 	}
 
 	if err := DeleteGitHubConfig(r.Context(), h.pool); err != nil {
+		log.Printf("github config: delete: %v", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
 		return
 	}
