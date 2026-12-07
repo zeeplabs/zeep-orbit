@@ -308,6 +308,9 @@ func (h *BuilderHandler) ApprovePlan(w http.ResponseWriter, r *http.Request) {
 		map[string]any{"turn_seq": turn.Seq, "version": brief.Version, "milestones": milestones}, r.RemoteAddr)
 	view := newBuilderTurnView(resolved)
 	writeJSON(w, http.StatusAccepted, builderPlanningResult{BriefVersion: brief.Version, Milestone: milestone, Turn: &view})
+	// The repository was held back until the project had its final name. It is created
+	// after the answer so a slow GitHub cannot delay the approval or the build.
+	h.createRepoAfterResponse(user.ID, sess.ID)
 }
 
 // RevisePlan handles POST .../turns/{turn}/plan/revise: the plan is not

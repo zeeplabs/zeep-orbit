@@ -308,6 +308,9 @@ func (h *BuilderHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, http.StatusBadRequest, "title is too long")
 		return
 	}
+	// A title the user typed is theirs: neither the plan nor the naming step
+	// replaces it, and the repository is named after it right away.
+	userTitle := title != ""
 	locale := localeFromAcceptLanguage(r.Header.Get("Accept-Language"))
 	if strings.TrimSpace(req.Locale) != "" {
 		loc, valid := normalizeBuilderLocale(req.Locale)
@@ -392,6 +395,7 @@ func (h *BuilderHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	params := store.CreateSessionParams{
 		OwnerUserID:   user.ID,
 		Title:         title,
+		TitleLocked:   userTitle,
 		Locale:        locale,
 		BackendOrigin: store.BackendOriginExisting,
 	}
@@ -514,7 +518,17 @@ func (h *BuilderHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	// Last step and non-fatal (GHS-01..03): the session is already usable, so
 	// a repository problem is a failed builder_repos row, never a failed create.
 	view := newBuilderSessionView(created)
-	view.Repo, _ = h.createSessionRepo(context.WithoutCancel(r.Context()), created.ID, created.Title, repoName)
+	if !repoWaitsForPlan(created.Phase, created.TitleLocked, repoName) {
+		view.Repo, _ = h.createSessionRepo(context.WithoutCancel(r.Context()), created.ID, created.Title, repoName)
+		// A repository named after the title (not one the user named) pins the title: a plan
+		// approved later must not retitle the project away from its repository's name.
+		if repoName == "" && !created.TitleLocked && view.Repo != nil && view.Repo.HTMLURL != "" {
+			if err := h.store.LockTitle(context.WithoutCancel(r.Context()), created.ID); err != nil {
+				h.logger.Warn("builder: lock the title after naming the repository",
+					zap.String("session_id", created.ID), zap.Error(err))
+			}
+		}
+	}
 	writeJSON(w, http.StatusCreated, view)
 
 	h.audit(r.Context(), user, "builder.session.create", created.ID, created.Title,

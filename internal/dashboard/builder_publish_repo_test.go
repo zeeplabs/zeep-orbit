@@ -27,6 +27,9 @@ type repoProject struct {
 func newRepoProject(t *testing.T) *repoProject {
 	t.Helper()
 	e := newBPubEnv(t, bpubGitHubSync())
+	// With planning on (the default) a nameless project gets its repository when its
+	// plan is approved (builder_repo_plan_test.go); this fixture needs it at creation.
+	setPlanningMode(t, e.bhEnv, BuilderPlanningOff)
 	s := e.session(t)
 	row, ok := e.repoRow(t, s.ID)
 	if !ok || row.state != githubsync.StatePending {

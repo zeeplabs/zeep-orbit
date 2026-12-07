@@ -246,6 +246,9 @@ type CreateSessionParams struct {
 	// Phase defaults to PhaseBuilding when empty. PhaseBriefing makes the
 	// session's turns run in plan mode until a build plan is approved.
 	Phase string
+	// TitleLocked is true when the user chose Title: an approved plan then does
+	// not replace it (see SetPlanTitle).
+	TitleLocked bool
 }
 
 const sessionColumns = `id, owner_user_id, COALESCE(backend_app_id::text, ''), title, template_kind, template_id,
@@ -314,10 +317,10 @@ func (s *Store) CreateSession(ctx context.Context, p CreateSessionParams) (*Sess
 	}
 	sess, err := scanSession(s.pool.QueryRow(ctx,
 		`INSERT INTO zeep_system.builder_sessions
-		   (owner_user_id, backend_app_id, title, template_kind, template_id, template_version, prompt_version_id, locale, backend_origin, phase)
-		 VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10)
+		   (owner_user_id, backend_app_id, title, template_kind, template_id, template_version, prompt_version_id, locale, backend_origin, phase, title_locked)
+		 VALUES ($1, NULLIF($2, '')::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)
 		 RETURNING `+sessionColumns,
-		p.OwnerUserID, p.BackendAppID, p.Title, p.TemplateKind, p.TemplateID, p.TemplateVersion, p.PromptVersionID, locale, origin, phase,
+		p.OwnerUserID, p.BackendAppID, p.Title, p.TemplateKind, p.TemplateID, p.TemplateVersion, p.PromptVersionID, locale, origin, phase, p.TitleLocked,
 	))
 	if err != nil {
 		return nil, fmt.Errorf("builder store: create session: %w", err)
@@ -416,6 +419,18 @@ func (s *Store) SetPlanTitle(ctx context.Context, sessionID, title string) (bool
 		return false, fmt.Errorf("builder store: set plan title: %w", err)
 	}
 	return tag.RowsAffected() > 0, nil
+}
+
+// LockTitle marks the session title as chosen, so an approved plan no longer
+// replaces it. It is used once a GitHub repository was named after the title:
+// the repository cannot be renamed without changing its URL, so the title must
+// not drift away from it.
+func (s *Store) LockTitle(ctx context.Context, sessionID string) error {
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE zeep_system.builder_sessions SET title_locked = true WHERE id = $1`, sessionID); err != nil {
+		return fmt.Errorf("builder store: lock title: %w", err)
+	}
+	return nil
 }
 
 // ArchiveSession marks the owner's session archived. Archived sessions are

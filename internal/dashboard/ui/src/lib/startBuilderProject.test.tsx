@@ -73,6 +73,28 @@ describe('useStartBuilderProject', () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
+  test('the project name is sent trimmed in the create call, and left out when blank', async () => {
+    const calls = stubFetch({
+      'POST /builder/sessions': () => json(201, session),
+      'POST /builder/sessions/s1/messages': () => json(202, { id: 't1' }),
+    })
+    const { result } = setup()
+    await act(async () => {
+      await result.current.mutateAsync({ prompt, backend: { mode: 'new' }, locale: 'pt-BR', title: '  Padaria do Ze ' })
+    })
+    expect(calls[0].body).toEqual({
+      backend: { mode: 'new' },
+      locale: 'pt-BR',
+      prompt: 'Quero um app para a minha clínica',
+      title: 'Padaria do Ze',
+    })
+
+    await act(async () => {
+      await result.current.mutateAsync({ prompt, backend: { mode: 'new' }, locale: 'pt-BR', title: '   ' })
+    })
+    expect(calls[2].body).not.toHaveProperty('title')
+  })
+
   test('an existing backend is sent as { mode: existing, app_id }', async () => {
     const calls = stubFetch({
       'POST /builder/sessions': () => json(201, session),
@@ -118,6 +140,75 @@ describe('useStartBuilderProject', () => {
     expect(calls.filter((c) => c.url.endsWith('/builder/sessions') && c.method === 'POST')).toHaveLength(1)
     expect(calls.filter((c) => c.url.endsWith('/messages'))).toHaveLength(2)
     await waitFor(() => expect(result.current.data).toEqual(session))
+  })
+
+  test('a retry with a changed name renames the reused session before the message, creating nothing new', async () => {
+    let messageCalls = 0
+    const calls = stubFetch({
+      'POST /builder/sessions': () => json(201, { id: 's1', title: 'First', repo: null }),
+      'PATCH /builder/sessions/s1': () => json(200, { id: 's1', title: 'Second', repo: null }),
+      'POST /builder/sessions/s1/messages': () =>
+        ++messageCalls === 1 ? json(429, { error: 'slow down' }) : json(202, {}),
+    })
+    const { result } = setup()
+    const base = { prompt, backend: { mode: 'new' as const }, locale: 'en' }
+    await act(async () => {
+      await expect(result.current.mutateAsync({ ...base, title: 'First' })).rejects.toThrow('slow down')
+    })
+    let out: unknown
+    await act(async () => {
+      out = await result.current.mutateAsync({ ...base, title: ' Second ' })
+    })
+    expect(calls.filter((c) => c.url.endsWith('/builder/sessions') && c.method === 'POST')).toHaveLength(1)
+    const rename = calls.filter((c) => c.method === 'PATCH')
+    expect(rename).toHaveLength(1)
+    expect(rename[0].body).toEqual({ title: 'Second' })
+    // The rename comes before the message that goes through.
+    expect(calls.map((c) => c.method).slice(-2)).toEqual(['PATCH', 'POST'])
+    expect(out).toMatchObject({ id: 's1', title: 'Second' })
+    expect(out).not.toHaveProperty('repoKeepsName')
+  })
+
+  test('a retry with the same name, or none, does not rename', async () => {
+    let messageCalls = 0
+    const calls = stubFetch({
+      'POST /builder/sessions': () => json(201, { id: 's1', title: 'First', repo: null }),
+      'POST /builder/sessions/s1/messages': () =>
+        ++messageCalls < 3 ? json(429, { error: 'slow down' }) : json(202, {}),
+    })
+    const { result } = setup()
+    const base = { prompt, backend: { mode: 'new' as const }, locale: 'en' }
+    await act(async () => {
+      await expect(result.current.mutateAsync({ ...base, title: 'First' })).rejects.toThrow()
+    })
+    await act(async () => {
+      await expect(result.current.mutateAsync({ ...base, title: 'First' })).rejects.toThrow()
+    })
+    await act(async () => {
+      await result.current.mutateAsync({ ...base, title: '  ' })
+    })
+    expect(calls.some((c) => c.method === 'PATCH')).toBe(false)
+  })
+
+  test('renaming a session whose repository exists says the repository keeps its name', async () => {
+    let messageCalls = 0
+    const repo = { owner: 'acme', name: 'first', html_url: 'https://github.com/acme/first', state: 'pending' }
+    stubFetch({
+      'POST /builder/sessions': () => json(201, { id: 's1', title: 'First', repo }),
+      'PATCH /builder/sessions/s1': () => json(200, { id: 's1', title: 'Second', repo }),
+      'POST /builder/sessions/s1/messages': () =>
+        ++messageCalls === 1 ? json(429, { error: 'slow down' }) : json(202, {}),
+    })
+    const { result } = setup()
+    const base = { prompt, backend: { mode: 'new' as const }, locale: 'en' }
+    await act(async () => {
+      await expect(result.current.mutateAsync({ ...base, title: 'First' })).rejects.toThrow()
+    })
+    let out: unknown
+    await act(async () => {
+      out = await result.current.mutateAsync({ ...base, title: 'Second' })
+    })
+    expect(out).toMatchObject({ id: 's1', title: 'Second', repoKeepsName: true })
   })
 
   test('after a success the next project creates a new session', async () => {

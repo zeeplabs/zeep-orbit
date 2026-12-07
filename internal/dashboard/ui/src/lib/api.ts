@@ -3619,7 +3619,12 @@ export interface StartBuilderProjectInput {
   prompt: string
   backend: BuilderBackendChoice
   locale: string
+  /** Optional project name. Sent only when not blank: the server then keeps it (a plan never replaces it) and names the GitHub repository after it; absent, the server names the project. */
+  title?: string
 }
+
+/** What the chat home flow returns: the session, and whether a rename left its repository with the old name. */
+export type StartedBuilderProject = BuilderSession & { repoKeepsName?: boolean }
 
 /**
  * Chat home flow: creates a session (the server names the project from the prompt) and posts the prompt as its
@@ -3631,24 +3636,36 @@ export interface StartBuilderProjectInput {
  * in the list and can be deleted there.
  */
 export function useStartBuilderProject(): UseMutationResult<
-  BuilderSession,
+  StartedBuilderProject,
   Error,
   StartBuilderProjectInput
 > {
   const qc = useQueryClient()
   const pending = useRef<{ session: BuilderSession; backendKey: string } | null>(null)
   return useMutation({
-    mutationFn: async ({ prompt, backend, locale }: StartBuilderProjectInput) => {
+    mutationFn: async ({ prompt, backend, locale, title }: StartBuilderProjectInput) => {
       const content = prompt.trim()
+      const name = title?.trim() ?? ''
       const backendKey = backend.mode === 'existing' ? `existing:${backend.app_id}` : backend.mode
 
       let session: BuilderSession
+      let repoKeepsName = false
       if (pending.current && pending.current.backendKey === backendKey) {
         session = pending.current.session
+        // A retry reuses the session (never a second backend), so a name changed since the first
+        // attempt is applied to it. A repository named after the old title keeps that name.
+        if (name && name !== session.title) {
+          repoKeepsName = Boolean(session.repo)
+          session = await apiFetch<BuilderSession>(
+            builderSessionPath(session.id),
+            jsonRequest('PATCH', { title: name }),
+          )
+          pending.current = { session, backendKey }
+        }
       } else {
         session = await apiFetch<BuilderSession>(
           `${BUILDER_BASE}/sessions`,
-          jsonRequest('POST', { backend, locale, prompt: content }),
+          jsonRequest('POST', { backend, locale, prompt: content, ...(name ? { title: name } : {}) }),
         )
         pending.current = { session, backendKey }
       }
@@ -3658,7 +3675,7 @@ export function useStartBuilderProject(): UseMutationResult<
         jsonRequest('POST', { content }),
       )
       pending.current = null
-      return session
+      return repoKeepsName ? { ...session, repoKeepsName } : session
     },
     onSettled: () => {
       // A session (and, for a new backend, an app) may exist even when the message failed.

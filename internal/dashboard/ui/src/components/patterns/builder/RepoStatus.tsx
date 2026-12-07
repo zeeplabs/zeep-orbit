@@ -93,6 +93,8 @@ interface RepoActionsProps {
   archived: boolean
   /** The project was already published (by the previous flow): it keeps its own repository. */
   published: boolean
+  /** The session phase: a project being briefed gets its repository when the plan is approved. */
+  phase?: string
 }
 
 /**
@@ -112,7 +114,7 @@ interface RepoActionsProps {
  *   `diverged` and nothing is written.
  * Never offered for an archived project or while the status is unknown.
  */
-export function RepoActions({ sessionId, title, repo, archived, published }: RepoActionsProps) {
+export function RepoActions({ sessionId, title, repo, archived, published, phase }: RepoActionsProps) {
   const { t } = useTranslation()
   const status = useBuilderGitHubStatus()
   const create = useCreateBuilderRepo(sessionId)
@@ -125,7 +127,10 @@ export function RepoActions({ sessionId, title, repo, archived, published }: Rep
   const divergedFirstPush = repo?.state === 'diverged' && repo.remote_sha === ''
   const goneRepo = repo?.state === 'failed' && repo.html_url !== '' && repo.reason === 'repo_not_found'
   const replacing = divergedFirstPush ? 'diverged' : goneRepo ? 'gone' : null
-  const canCreate = (noRepository || replacing !== null) && !published && status.data?.eligible === true
+  // No Create button while the repository is held back for the plan: a name picked now would come
+  // from the provisional title, which is what the wait avoids (see RepoNotices).
+  const waitsForPlan = phase === 'briefing' && !repo
+  const canCreate = (noRepository || replacing !== null) && !published && status.data?.eligible === true && !waitsForPlan
   const canResume = repo?.state === 'diverged' && repo.remote_sha !== '' && repo.html_url !== ''
   const canRetry = (repo?.state === 'failed' && repo.html_url !== '') || canResume
   if (!canCreate && !canRetry) return null
@@ -233,6 +238,8 @@ export function RepoChip({ repo }: { repo: BuilderRepo }) {
 interface RepoNoticesProps {
   repo: BuilderRepo | null
   archived: boolean
+  /** The session phase; a project still being briefed has no repository yet by design. */
+  phase?: string
 }
 
 /**
@@ -240,7 +247,7 @@ interface RepoNoticesProps {
  * project is safe in Orbit, and a project with no repository because GitHub is not set up says it
  * is saved in Orbit only (persistent, dismissible per browser session, never blocking).
  */
-export function RepoNotices({ repo, archived }: RepoNoticesProps) {
+export function RepoNotices({ repo, archived, phase }: RepoNoticesProps) {
   const { t } = useTranslation()
   const status = useBuilderGitHubStatus()
   const [dismissed, setDismissed] = useState(readDismissed)
@@ -291,6 +298,17 @@ export function RepoNotices({ repo, archived }: RepoNoticesProps) {
         ) : (
           t('builder.page.repo.askAdmin')
         )}
+      </Notice>,
+    )
+  }
+
+  // A project with no name of its own gets its repository when the plan is approved, named after
+  // the final title. Only said while GitHub is ready, so it never promises a repository that
+  // cannot be created.
+  if (!repo && !archived && phase === 'briefing' && status.data?.eligible === true) {
+    notices.push(
+      <Notice key="pending-plan" tone="neutral" icon="schedule" role="status">
+        {t('builder.page.repo.pendingPlan')}
       </Notice>,
     )
   }
