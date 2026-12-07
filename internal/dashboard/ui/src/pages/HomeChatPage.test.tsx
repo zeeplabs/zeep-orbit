@@ -1,7 +1,10 @@
 import { describe, test, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within, fireEvent } from '@testing-library/react'
+import { render, screen, within, fireEvent, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Routes, Route, useLocation } from 'react-router-dom'
+
+const toastInfo = vi.hoisted(() => vi.fn())
+vi.mock('sonner', () => ({ toast: { info: toastInfo, error: vi.fn(), success: vi.fn() } }))
 
 const h = vi.hoisted(() => ({
   mutate: vi.fn(),
@@ -38,6 +41,7 @@ const box = () => screen.getByRole('textbox', { name: 'Describe your app' })
 const send = () => screen.getByRole('button', { name: 'Start project' })
 
 beforeEach(() => {
+  toastInfo.mockReset()
   h.mutate.mockReset()
   h.isPending = false
   h.apps = []
@@ -89,6 +93,32 @@ describe('HomeChatPage composer', () => {
     await userEvent.type(name, '   ')
     await userEvent.click(send())
     expect(h.mutate.mock.calls[0][0]).not.toHaveProperty('title', expect.any(String))
+  })
+
+  test('the project name has a visible label and a placeholder that says what an empty field does', () => {
+    setup()
+    const name = screen.getByRole('textbox', { name: 'Project name (optional)' })
+    expect(name).toHaveAttribute('placeholder', 'Leave empty and Orbit chooses one')
+    const label = document.querySelector('label[for="home-project-name"]')
+    expect(label).toBeVisible()
+    expect(label).not.toHaveClass('sr-only')
+  })
+
+  test('a rename that left the repository with its old name says so, then opens the builder', async () => {
+    setup()
+    await userEvent.type(box(), 'x{Enter}')
+    const { onSuccess } = h.mutate.mock.calls[0][1]
+    act(() => onSuccess({ id: 's9', repoKeepsName: true, repo: { name: 'old-name' } }))
+    expect(toastInfo).toHaveBeenCalledWith(expect.stringContaining('old-name'))
+    expect(await screen.findByTestId('where')).toHaveTextContent('/builder/s9')
+  })
+
+  test('no repository notice when nothing was renamed', async () => {
+    setup()
+    await userEvent.type(box(), 'x{Enter}')
+    const { onSuccess } = h.mutate.mock.calls[0][1]
+    act(() => onSuccess({ id: 's9', repo: { name: 'old-name' } }))
+    expect(toastInfo).not.toHaveBeenCalled()
   })
 
   test('Enter in the project name sends, and an empty prompt still does not', async () => {

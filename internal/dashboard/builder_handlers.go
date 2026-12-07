@@ -520,6 +520,14 @@ func (h *BuilderHandler) CreateSession(w http.ResponseWriter, r *http.Request) {
 	view := newBuilderSessionView(created)
 	if !repoWaitsForPlan(created.Phase, created.TitleLocked, repoName) {
 		view.Repo, _ = h.createSessionRepo(context.WithoutCancel(r.Context()), created.ID, created.Title, repoName)
+		// A repository named after the title (not one the user named) pins the title: a plan
+		// approved later must not retitle the project away from its repository's name.
+		if repoName == "" && !created.TitleLocked && view.Repo != nil && view.Repo.HTMLURL != "" {
+			if err := h.store.LockTitle(context.WithoutCancel(r.Context()), created.ID); err != nil {
+				h.logger.Warn("builder: lock the title after naming the repository",
+					zap.String("session_id", created.ID), zap.Error(err))
+			}
+		}
 	}
 	writeJSON(w, http.StatusCreated, view)
 
