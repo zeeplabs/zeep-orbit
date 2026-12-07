@@ -3619,6 +3619,8 @@ export interface StartBuilderProjectInput {
   prompt: string
   backend: BuilderBackendChoice
   locale: string
+  /** Optional project name. Sent only when not blank: the server then keeps it (a plan never replaces it) and names the GitHub repository after it; absent, the server names the project. */
+  title?: string
 }
 
 /**
@@ -3638,8 +3640,9 @@ export function useStartBuilderProject(): UseMutationResult<
   const qc = useQueryClient()
   const pending = useRef<{ session: BuilderSession; backendKey: string } | null>(null)
   return useMutation({
-    mutationFn: async ({ prompt, backend, locale }: StartBuilderProjectInput) => {
+    mutationFn: async ({ prompt, backend, locale, title }: StartBuilderProjectInput) => {
       const content = prompt.trim()
+      const name = title?.trim() ?? ''
       const backendKey = backend.mode === 'existing' ? `existing:${backend.app_id}` : backend.mode
 
       let session: BuilderSession
@@ -3648,7 +3651,7 @@ export function useStartBuilderProject(): UseMutationResult<
       } else {
         session = await apiFetch<BuilderSession>(
           `${BUILDER_BASE}/sessions`,
-          jsonRequest('POST', { backend, locale, prompt: content }),
+          jsonRequest('POST', { backend, locale, prompt: content, ...(name ? { title: name } : {}) }),
         )
         pending.current = { session, backendKey }
       }

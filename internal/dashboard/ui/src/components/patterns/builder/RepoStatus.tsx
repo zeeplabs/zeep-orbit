@@ -233,6 +233,8 @@ export function RepoChip({ repo }: { repo: BuilderRepo }) {
 interface RepoNoticesProps {
   repo: BuilderRepo | null
   archived: boolean
+  /** The session phase; a project still being briefed has no repository yet by design. */
+  phase?: string
 }
 
 /**
@@ -240,7 +242,7 @@ interface RepoNoticesProps {
  * project is safe in Orbit, and a project with no repository because GitHub is not set up says it
  * is saved in Orbit only (persistent, dismissible per browser session, never blocking).
  */
-export function RepoNotices({ repo, archived }: RepoNoticesProps) {
+export function RepoNotices({ repo, archived, phase }: RepoNoticesProps) {
   const { t } = useTranslation()
   const status = useBuilderGitHubStatus()
   const [dismissed, setDismissed] = useState(readDismissed)
@@ -291,6 +293,17 @@ export function RepoNotices({ repo, archived }: RepoNoticesProps) {
         ) : (
           t('builder.page.repo.askAdmin')
         )}
+      </Notice>,
+    )
+  }
+
+  // A project with no name of its own gets its repository when the plan is approved, named after
+  // the final title. Only said while GitHub is ready, so it never promises a repository that
+  // cannot be created.
+  if (!repo && !archived && phase === 'briefing' && status.data?.eligible === true) {
+    notices.push(
+      <Notice key="pending-plan" tone="neutral" icon="schedule" role="status">
+        {t('builder.page.repo.pendingPlan')}
       </Notice>,
     )
   }
