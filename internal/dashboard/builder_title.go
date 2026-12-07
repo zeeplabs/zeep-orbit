@@ -56,14 +56,14 @@ func generateProjectNames(ctx context.Context, p provider.Provider, logger *zap.
 		MaxOutputTokens: builderNamingMaxTokens,
 	})
 	if err != nil {
-		logger.Info("builder: project naming call failed, using the fallback", zap.Error(err))
+		logger.Warn("builder: project naming call failed, using the fallback", zap.Error(err))
 		return fallback
 	}
 	logger.Debug("builder: project naming call",
 		zap.Int("tokens_in", resp.Usage.InputTokens), zap.Int("tokens_out", resp.Usage.OutputTokens))
 	got, ok := parseProjectNames(resp.Message.Content)
 	if !ok {
-		logger.Info("builder: project naming reply was not usable, using the fallback")
+		logger.Warn("builder: project naming reply was not usable, using the fallback")
 		return fallback
 	}
 	return got
@@ -106,8 +106,9 @@ func cleanGeneratedTitle(s string) string {
 }
 
 // fallbackProjectNames is used when no model answer is available: the first
-// words of the request, cut at a word boundary. It is what a project got
-// before naming existed, only shorter.
+// words of the request, cut at a word boundary, without a connector left dangling
+// at the end ("Tenho uma padaria pequena e" becomes "Tenho uma padaria pequena").
+// It is what a project got before naming existed, only shorter.
 func fallbackProjectNames(prompt string) projectNames {
 	words := strings.Fields(cleanBuilderTitle(prompt))
 	if len(words) > builderFallbackWords {
@@ -115,7 +116,30 @@ func fallbackProjectNames(prompt string) projectNames {
 	}
 	title := cutAtWord(strings.Join(words, " "), builderFallbackTitleMax)
 	title = strings.TrimFunc(title, func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSpace(r) })
+	title = dropTrailingConnectors(title)
 	return projectNames{Title: title, Slug: title}
+}
+
+// fallbackConnectors are the words that cannot end a project name in the
+// languages the builder answers in (pt, es, en). Lowercase, without accents.
+var fallbackConnectors = map[string]bool{
+	"e": true, "de": true, "da": true, "do": true, "das": true, "dos": true, "em": true, "no": true, "na": true,
+	"nos": true, "nas": true, "um": true, "uma": true, "uns": true, "umas": true, "o": true, "a": true, "os": true,
+	"as": true, "para": true, "pra": true, "com": true, "que": true, "ou": true, "por": true, "pelo": true, "pela": true,
+	"y": true, "el": true, "la": true, "los": true, "las": true, "un": true, "del": true, "con": true, "en": true,
+	"and": true, "or": true, "of": true, "for": true, "to": true, "the": true, "an": true, "in": true, "on": true,
+	"with": true, "that": true, "my": true, "our": true,
+}
+
+// dropTrailingConnectors removes connector words, and the punctuation around
+// them, from the end of s. It keeps s when nothing else would be left.
+func dropTrailingConnectors(s string) string {
+	words := strings.Fields(s)
+	end := len(words)
+	for end > 1 && fallbackConnectors[strings.ToLower(strings.Trim(words[end-1], ".,;:!?-"))] {
+		end--
+	}
+	return strings.TrimFunc(strings.Join(words[:end], " "), func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSpace(r) })
 }
 
 // cutAtWord shortens s to at most max runes, dropping a trailing partial word.

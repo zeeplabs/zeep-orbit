@@ -2,8 +2,10 @@ package dashboard
 
 // builder_repo_create.go — the GitHub repository of a new builder session
 // (GHS-01, GHS-02, GHS-03). CreateSession calls createSessionRepo as its very
-// last step: the session, the workspace and the initial snapshot already
-// exist, so nothing here can fail the create. A problem is recorded as a
+// last step, unless the project still has no name of its own and a plan to
+// approve (repoWaitsForPlan); then the approval creates it. The session, the
+// workspace and the initial snapshot already exist, so nothing here can fail the
+// create. A problem is recorded as a
 // builder_repos row in state failed with a fixed reason code; the raw GitHub
 // error only goes to the server log.
 
@@ -16,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
 
+	"github.com/zeeplabs/zeep-orbit/internal/agent/store"
 	"github.com/zeeplabs/zeep-orbit/internal/github"
 	"github.com/zeeplabs/zeep-orbit/internal/githubsync"
 )
@@ -133,6 +136,48 @@ func firstFreeRepoName(ctx context.Context, c repoExister, owner, base string) (
 		}
 	}
 	return base, false, nil
+}
+
+// repoWaitsForPlan reports whether a new session's repository is not created at
+// session creation but when its build plan is approved. The plan gives the
+// project its final name and a repository cannot be renamed without changing its
+// URL, so a project that still has no name of its own waits. Nothing waits when
+// the user chose a project name or a repository name (both are used as typed) or
+// when there is no briefing phase (no plan will rename the project).
+func repoWaitsForPlan(phase string, titleLocked bool, requestedName string) bool {
+	return phase == store.PhaseBriefing && !titleLocked && requestedName == ""
+}
+
+// createRepoForApprovedPlan creates the repository held back by repoWaitsForPlan,
+// named after the project's title as it stands now (the plan's title, or the
+// user's if they renamed the project meanwhile). It does nothing when the project
+// already has a repository row (a failed one included), is linked to a frontend
+// app (GHS-20) or is gone. It never fails the approval: a problem is a failed row
+// or a log line, and the project can still get a repository from the create route.
+func (h *BuilderHandler) createRepoForApprovedPlan(ctx context.Context, userID, sessionID string) {
+	ctx = context.WithoutCancel(ctx)
+	log := h.logger.With(zap.String("session_id", sessionID))
+	sess, err := h.store.GetSession(ctx, userID, sessionID)
+	if err != nil {
+		log.Warn("builder repo: read session after plan approval failed", zap.Error(err))
+		return
+	}
+	if sess.FrontendAppID != nil {
+		return
+	}
+	if _, err := githubsync.NewPGStore(h.pool).GetRepo(ctx, sessionID); !errors.Is(err, githubsync.ErrNotFound) {
+		if err != nil {
+			log.Warn("builder repo: read repository row after plan approval failed", zap.Error(err))
+		}
+		return
+	}
+	view, err := h.createSessionRepo(ctx, sessionID, sess.Title, "")
+	if err != nil || view == nil {
+		return
+	}
+	if h.pokeSync != nil {
+		h.pokeSync()
+	}
 }
 
 // createSessionRepo creates the private empty repository of a just-created
