@@ -111,6 +111,11 @@ func (h *BuilderHandler) CreateMessage(w http.ResponseWriter, r *http.Request) {
 	// Chat content is never audited: the row records that a turn was requested.
 	h.audit(r.Context(), user, "builder.message.create", sess.ID, sess.Title,
 		map[string]any{"turn_seq": turn.Seq}, r.RemoteAddr)
+	// With planning turned off a project still being briefed leaves the briefing phase here
+	// with no plan to approve, so its held-back repository is created now.
+	if planningOff && sess.Phase == store.PhaseBriefing {
+		h.createRepoAfterResponse(user.ID, sess.ID)
+	}
 }
 
 // turnCreated finishes a create-turn request shared by messages and reverts:

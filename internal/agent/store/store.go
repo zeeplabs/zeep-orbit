@@ -421,6 +421,18 @@ func (s *Store) SetPlanTitle(ctx context.Context, sessionID, title string) (bool
 	return tag.RowsAffected() > 0, nil
 }
 
+// LockTitle marks the session title as chosen, so an approved plan no longer
+// replaces it. It is used once a GitHub repository was named after the title:
+// the repository cannot be renamed without changing its URL, so the title must
+// not drift away from it.
+func (s *Store) LockTitle(ctx context.Context, sessionID string) error {
+	if _, err := s.pool.Exec(ctx,
+		`UPDATE zeep_system.builder_sessions SET title_locked = true WHERE id = $1`, sessionID); err != nil {
+		return fmt.Errorf("builder store: lock title: %w", err)
+	}
+	return nil
+}
+
 // ArchiveSession marks the owner's session archived. Archived sessions are
 // never claimed by the worker and accept no new turns. Idempotent.
 func (s *Store) ArchiveSession(ctx context.Context, ownerUserID, sessionID string) error {

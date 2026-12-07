@@ -193,6 +193,14 @@ func TestFallbackProjectNames_DropsDanglingConnectors(t *testing.T) {
 		"Agenda de consultas, e":                                "Agenda de consultas",
 		"Estoque":                                               "Estoque",
 		"de":                                                    "de",
+		"Tenho uma loja ao":                                     "Tenho uma loja",
+		"Quiero una":                                            "Quiero",
+		"Controle de pedidos às":                                "Controle de pedidos",
+		"Agenda de consultas…":                                  "Agenda de consultas",
+		"Agenda de consultas e—":                                "Agenda de consultas",
+		"Estoque da minha":                                      "Estoque",
+		"Gestão de estoque, sem":                                "Gestão de estoque",
+		"Inventory app for my":                                  "Inventory app",
 	}
 	for prompt, want := range cases {
 		if got := fallbackProjectNames(prompt).Title; got != want {

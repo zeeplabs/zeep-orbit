@@ -252,6 +252,23 @@ describe('RepoNotices: saved in Orbit only', () => {
   })
 })
 
+describe('RepoActions: while the plan is awaited', () => {
+  const create = /Create GitHub repository/
+
+  test('no Create button for a project being briefed that has no repository', () => {
+    wrap(<RepoActions sessionId="s1" title="My App" repo={null} archived={false} published={false} phase="briefing" />)
+    expect(screen.queryByRole('button', { name: create })).not.toBeInTheDocument()
+  })
+
+  test.each([
+    ['a project being built', null, 'building'],
+    ['a briefed project whose creation failed', repo({ state: 'failed', html_url: '', name: 'x' }), 'briefing'],
+  ])('%s still offers Create', (_name, current, phase) => {
+    wrap(<RepoActions sessionId="s1" title="My App" repo={current} archived={false} published={false} phase={phase} />)
+    expect(screen.getByRole('button', { name: create })).toBeInTheDocument()
+  })
+})
+
 describe('RepoActions', () => {
   const actions = (over: Partial<React.ComponentProps<typeof RepoActions>> = {}) =>
     wrap(<RepoActions sessionId="s1" title="My App" repo={null} archived={false} published={false} {...over} />)

@@ -121,25 +121,32 @@ func fallbackProjectNames(prompt string) projectNames {
 }
 
 // fallbackConnectors are the words that cannot end a project name in the
-// languages the builder answers in (pt, es, en). Lowercase, without accents.
-var fallbackConnectors = map[string]bool{
-	"e": true, "de": true, "da": true, "do": true, "das": true, "dos": true, "em": true, "no": true, "na": true,
-	"nos": true, "nas": true, "um": true, "uma": true, "uns": true, "umas": true, "o": true, "a": true, "os": true,
-	"as": true, "para": true, "pra": true, "com": true, "que": true, "ou": true, "por": true, "pelo": true, "pela": true,
-	"y": true, "el": true, "la": true, "los": true, "las": true, "un": true, "del": true, "con": true, "en": true,
-	"and": true, "or": true, "of": true, "for": true, "to": true, "the": true, "an": true, "in": true, "on": true,
-	"with": true, "that": true, "my": true, "our": true,
-}
+// languages the builder answers in (pt, es, en): articles, prepositions,
+// conjunctions and possessives. They are compared in lowercase with accents
+// folded (accentFolder), so "à" and "às" are listed as "a" and "as".
+var fallbackConnectors = func() map[string]bool {
+	m := map[string]bool{}
+	for _, w := range strings.Fields(`
+		a o os as um uma uns umas e ou mas se que como de do da dos das em no na nos nas num numa nuns numas
+		ao aos pelo pela pelos pelas para pra por com sem sobre entre ate ja meu minha meus minhas seu sua seus suas
+		y u el la los las un una unos unas lo del al con en sin pero mi mis su sus
+		an the and or of for to in on at by from with without that my your our their is are be as but into`) {
+		m[w] = true
+	}
+	return m
+}()
 
 // dropTrailingConnectors removes connector words, and the punctuation around
-// them, from the end of s. It keeps s when nothing else would be left.
+// them, from the end of s. It keeps the first word when everything else is a
+// connector.
 func dropTrailingConnectors(s string) string {
+	isPunct := func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSymbol(r) || unicode.IsSpace(r) }
 	words := strings.Fields(s)
 	end := len(words)
-	for end > 1 && fallbackConnectors[strings.ToLower(strings.Trim(words[end-1], ".,;:!?-"))] {
+	for end > 1 && fallbackConnectors[accentFolder.Replace(strings.ToLower(strings.TrimFunc(words[end-1], isPunct)))] {
 		end--
 	}
-	return strings.TrimFunc(strings.Join(words[:end], " "), func(r rune) bool { return unicode.IsPunct(r) || unicode.IsSpace(r) })
+	return strings.TrimFunc(strings.Join(words[:end], " "), isPunct)
 }
 
 // cutAtWord shortens s to at most max runes, dropping a trailing partial word.

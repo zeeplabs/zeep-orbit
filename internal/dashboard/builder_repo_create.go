@@ -148,32 +148,78 @@ func repoWaitsForPlan(phase string, titleLocked bool, requestedName string) bool
 	return phase == store.PhaseBriefing && !titleLocked && requestedName == ""
 }
 
+// createRepoAfterResponse starts createRepoForApprovedPlan in the background. The
+// caller has already answered the request: the repository creation makes several
+// GitHub calls and must not delay the approval, the build or the answer (the server
+// drops a response after 15 s). It owns its context, so it outlives the request.
+func (h *BuilderHandler) createRepoAfterResponse(userID, sessionID string) {
+	h.bg.Add(1)
+	go func() {
+		defer h.bg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				h.logger.Error("builder repo: panic creating the held-back repository",
+					zap.String("session_id", sessionID), zap.Any("panic", r))
+			}
+		}()
+		h.createRepoForApprovedPlan(context.Background(), userID, sessionID)
+	}()
+}
+
+// WaitBackground blocks until every repository creation started by
+// createRepoAfterResponse has finished (tests, and an orderly shutdown).
+func (h *BuilderHandler) WaitBackground() { h.bg.Wait() }
+
 // createRepoForApprovedPlan creates the repository held back by repoWaitsForPlan,
 // named after the project's title as it stands now (the plan's title, or the
-// user's if they renamed the project meanwhile). It does nothing when the project
-// already has a repository row (a failed one included), is linked to a frontend
-// app (GHS-20) or is gone. It never fails the approval: a problem is a failed row
-// or a log line, and the project can still get a repository from the create route.
+// user's if they renamed the project meanwhile), and then pins that title: the
+// repository cannot be renamed, so a plan revised later must not move the title
+// away from it. It runs under the project lock, the same one the create route
+// takes, so a click on Create at the same time cannot make two repositories; a
+// busy lock means that route is creating it. It does nothing when the project is
+// archived, already has a repository row (a failed one included), or is linked to
+// a frontend app (GHS-20). A problem is a failed row or a log line, never an
+// error for the caller: the project can still get a repository from the create
+// route.
 func (h *BuilderHandler) createRepoForApprovedPlan(ctx context.Context, userID, sessionID string) {
 	ctx = context.WithoutCancel(ctx)
 	log := h.logger.With(zap.String("session_id", sessionID))
 	sess, err := h.store.GetSession(ctx, userID, sessionID)
 	if err != nil {
-		log.Warn("builder repo: read session after plan approval failed", zap.Error(err))
+		log.Warn("builder repo: read session for the held-back repository failed", zap.Error(err))
 		return
 	}
-	if sess.FrontendAppID != nil {
+	if sess.Status == store.SessionArchived || sess.FrontendAppID != nil {
 		return
 	}
-	if _, err := githubsync.NewPGStore(h.pool).GetRepo(ctx, sessionID); !errors.Is(err, githubsync.ErrNotFound) {
+
+	syncStore := githubsync.NewPGStore(h.pool)
+	lock, err := syncStore.TryLock(ctx, sessionID)
+	if errors.Is(err, githubsync.ErrLocked) {
+		log.Info("builder repo: project busy, the repository is being created elsewhere")
+		return
+	}
+	if err != nil {
+		log.Warn("builder repo: lock the project for the held-back repository failed", zap.Error(err))
+		return
+	}
+	defer lock.Release()
+
+	// Looked at under the lock: the create route may have recorded one while this waited.
+	if _, err := syncStore.GetRepo(ctx, sessionID); !errors.Is(err, githubsync.ErrNotFound) {
 		if err != nil {
-			log.Warn("builder repo: read repository row after plan approval failed", zap.Error(err))
+			log.Warn("builder repo: read the repository row for the held-back repository failed", zap.Error(err))
 		}
 		return
 	}
 	view, err := h.createSessionRepo(ctx, sessionID, sess.Title, "")
 	if err != nil || view == nil {
 		return
+	}
+	if view.HTMLURL != "" && !sess.TitleLocked {
+		if err := h.store.LockTitle(ctx, sessionID); err != nil {
+			log.Warn("builder repo: lock the title after naming the repository", zap.Error(err))
+		}
 	}
 	if h.pokeSync != nil {
 		h.pokeSync()

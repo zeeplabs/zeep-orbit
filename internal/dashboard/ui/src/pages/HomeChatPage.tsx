@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import { Icon } from '@/components/ui/icon'
 import { useApps, useBuilderSessions, useStartBuilderProject, type BuilderBackendChoice } from '@/lib/api'
 import { recentSessions } from '@/components/layout/SimpleSidebar'
@@ -56,7 +57,14 @@ export default function HomeChatPage() {
           : { mode: 'existing', app_id: backendValue }
     start.mutate(
       { prompt, backend, locale: i18n.language, title: projectName.trim() || undefined },
-      { onSuccess: (session) => navigate(`/builder/${session.id}`) },
+      {
+        onSuccess: (session) => {
+          if (session.repoKeepsName && session.repo) {
+            toast.info(t('home.repoKeepsName', { name: session.repo.name }))
+          }
+          navigate(`/builder/${session.id}`)
+        },
+      },
     )
   }
 
@@ -110,7 +118,7 @@ export default function HomeChatPage() {
         </p>
 
         <div className="mt-3">
-          <label htmlFor="home-project-name" className="sr-only">
+          <label htmlFor="home-project-name" className="mb-1 block text-[12px] text-[var(--text-secondary)]">
             {t('home.projectNameLabel')}
           </label>
           <input
@@ -127,12 +135,8 @@ export default function HomeChatPage() {
             readOnly={pending}
             maxLength={MAX_TITLE_LENGTH}
             placeholder={t('home.projectNamePlaceholder')}
-            aria-describedby="home-project-name-hint"
             className="block w-full rounded-[8px] border border-[var(--border)] bg-transparent px-2.5 py-1.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           />
-          <p id="home-project-name-hint" className="sr-only">
-            {t('home.projectNameHint')}
-          </p>
         </div>
 
         <div className="mt-3 flex items-center justify-between gap-3">

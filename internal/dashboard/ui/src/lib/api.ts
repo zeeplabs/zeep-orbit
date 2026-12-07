@@ -3623,6 +3623,9 @@ export interface StartBuilderProjectInput {
   title?: string
 }
 
+/** What the chat home flow returns: the session, and whether a rename left its repository with the old name. */
+export type StartedBuilderProject = BuilderSession & { repoKeepsName?: boolean }
+
 /**
  * Chat home flow: creates a session (the server names the project from the prompt) and posts the prompt as its
  * first message. If the message is refused (429, 4xx, a network error) the session just
@@ -3633,7 +3636,7 @@ export interface StartBuilderProjectInput {
  * in the list and can be deleted there.
  */
 export function useStartBuilderProject(): UseMutationResult<
-  BuilderSession,
+  StartedBuilderProject,
   Error,
   StartBuilderProjectInput
 > {
@@ -3646,8 +3649,19 @@ export function useStartBuilderProject(): UseMutationResult<
       const backendKey = backend.mode === 'existing' ? `existing:${backend.app_id}` : backend.mode
 
       let session: BuilderSession
+      let repoKeepsName = false
       if (pending.current && pending.current.backendKey === backendKey) {
         session = pending.current.session
+        // A retry reuses the session (never a second backend), so a name changed since the first
+        // attempt is applied to it. A repository named after the old title keeps that name.
+        if (name && name !== session.title) {
+          repoKeepsName = Boolean(session.repo)
+          session = await apiFetch<BuilderSession>(
+            builderSessionPath(session.id),
+            jsonRequest('PATCH', { title: name }),
+          )
+          pending.current = { session, backendKey }
+        }
       } else {
         session = await apiFetch<BuilderSession>(
           `${BUILDER_BASE}/sessions`,
@@ -3661,7 +3675,7 @@ export function useStartBuilderProject(): UseMutationResult<
         jsonRequest('POST', { content }),
       )
       pending.current = null
-      return session
+      return repoKeepsName ? { ...session, repoKeepsName } : session
     },
     onSettled: () => {
       // A session (and, for a new backend, an app) may exist even when the message failed.
