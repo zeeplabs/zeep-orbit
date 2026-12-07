@@ -7,8 +7,17 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
   workers: 1,
-  reporter: 'html',
+  // In CI the `list` reporter prints each test's name and result to the job
+  // log (the html report alone says nothing about which test is running when
+  // a job is cancelled), next to the html report that is uploaded on failure.
+  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'html',
   timeout: 30000,
+  // Hard stop for one `playwright test` run in CI (the job runs one per
+  // project). A suite normally finishes in about a minute; without this a
+  // stalled run (see the cascade of 30 s timeouts that cancelled the job at
+  // its 20 minute limit) shows no failure, no test names and no report.
+  // 0 = no limit, kept for local runs.
+  globalTimeout: process.env.CI ? 6 * 60 * 1000 : 0,
   // Logs in once and reuses that session across every project/spec via
   // `storageState` below -- avoids ~20 fresh POST /api/login calls tripping
   // the backend's per-IP login rate limiter. auth.spec.ts opts out per-file
