@@ -73,6 +73,28 @@ describe('useStartBuilderProject', () => {
     expect(toastError).not.toHaveBeenCalled()
   })
 
+  test('the project name is sent trimmed in the create call, and left out when blank', async () => {
+    const calls = stubFetch({
+      'POST /builder/sessions': () => json(201, session),
+      'POST /builder/sessions/s1/messages': () => json(202, { id: 't1' }),
+    })
+    const { result } = setup()
+    await act(async () => {
+      await result.current.mutateAsync({ prompt, backend: { mode: 'new' }, locale: 'pt-BR', title: '  Padaria do Ze ' })
+    })
+    expect(calls[0].body).toEqual({
+      backend: { mode: 'new' },
+      locale: 'pt-BR',
+      prompt: 'Quero um app para a minha clínica',
+      title: 'Padaria do Ze',
+    })
+
+    await act(async () => {
+      await result.current.mutateAsync({ prompt, backend: { mode: 'new' }, locale: 'pt-BR', title: '   ' })
+    })
+    expect(calls[2].body).not.toHaveProperty('title')
+  })
+
   test('an existing backend is sent as { mode: existing, app_id }', async () => {
     const calls = stubFetch({
       'POST /builder/sessions': () => json(201, session),

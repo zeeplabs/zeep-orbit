@@ -71,6 +71,36 @@ describe('HomeChatPage composer', () => {
     })
   })
 
+  test('the optional project name is sent trimmed, and left out when blank', async () => {
+    setup()
+    const name = screen.getByRole('textbox', { name: 'Project name (optional)' })
+    await userEvent.type(name, '  Padaria do Ze  ')
+    await userEvent.type(box(), 'a stock app')
+    await userEvent.click(send())
+    expect(h.mutate.mock.calls[0][0]).toEqual({
+      prompt: 'a stock app',
+      backend: { mode: 'new' },
+      locale: 'en',
+      title: 'Padaria do Ze',
+    })
+
+    h.mutate.mockReset()
+    await userEvent.clear(name)
+    await userEvent.type(name, '   ')
+    await userEvent.click(send())
+    expect(h.mutate.mock.calls[0][0]).not.toHaveProperty('title', expect.any(String))
+  })
+
+  test('Enter in the project name sends, and an empty prompt still does not', async () => {
+    setup()
+    const name = screen.getByRole('textbox', { name: 'Project name (optional)' })
+    await userEvent.type(name, 'My app{Enter}')
+    expect(h.mutate).not.toHaveBeenCalled()
+    await userEvent.type(box(), 'a stock app')
+    await userEvent.type(name, '{Enter}')
+    expect(h.mutate).toHaveBeenCalledTimes(1)
+  })
+
   test('Shift+Enter inserts a newline and does not send', async () => {
     setup()
     await userEvent.type(box(), 'line one{Shift>}{Enter}{/Shift}line two')

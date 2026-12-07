@@ -235,7 +235,7 @@ export default function BuilderPage() {
         </div>
       )}
 
-      <RepoNotices repo={session.repo} archived={archived} />
+      <RepoNotices repo={session.repo} archived={archived} phase={session.phase} />
 
       {eventsQuery.isError && (
         <div
