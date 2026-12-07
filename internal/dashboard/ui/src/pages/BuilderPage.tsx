@@ -208,6 +208,7 @@ export default function BuilderPage() {
               repo={session.repo}
               archived={archived}
               published={session.frontend_app_id !== null || session.published_sha !== ''}
+              phase={session.phase}
             />
           </span>
         }
@@ -235,7 +236,7 @@ export default function BuilderPage() {
         </div>
       )}
 
-      <RepoNotices repo={session.repo} archived={archived} />
+      <RepoNotices repo={session.repo} archived={archived} phase={session.phase} />
 
       {eventsQuery.isError && (
         <div

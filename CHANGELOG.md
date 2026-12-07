@@ -9,6 +9,17 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.12.0-beta.9] — 2026-12-07
+
+### Added
+
+- **AI Frontend Builder: optional project name on the chat home.** A **Project name** field under the message box. A name typed there is kept as the project title (an approved plan no longer replaces it) and names the GitHub repository right away; left empty, the project is named as before and its repository is created when the plan is approved. While a project is being briefed and has no repository yet, the header says the repository will be created when the plan is approved. The field has a visible label, and a retry after a failed first message applies a name changed in the meantime to the session it reuses (a repository already named after the old title keeps that name, and a notice says so). The documentation (en and pt-BR) describes both.
+
+### Fixed
+
+- **AI Frontend Builder: the GitHub repository is named after the project, not after the first message.** The repository was created when the project was, with the name the naming step had then; when that step failed, the name was the first words of the request (`tenho-uma-padaria-pequena-e`), while the approved plan later gave the project its real title ("Controle de Estoque") and the repository kept the old name, which cannot change without changing its URL. Now a project that has no name of its own and starts with a plan to approve (planning `required`) gets its repository when the plan is approved, named after the final title. The repository is created after the approval is answered, under the project lock (the same one the **Create GitHub repository** route takes, so a click at the same time cannot make two), so a slow GitHub neither delays the approval nor the build. If the administrator turns planning off while such a project is still being briefed, its next message creates the repository. A project name typed by the user, or a repository name chosen in the new-project dialog, is used right away as before, and a typed name is no longer replaced by the plan's title. In `suggested` mode and with planning off there is no briefing phase: the repository is created with the project, from the title Orbit chose, and that title is pinned (the same happens after a repository is created at the approval), so a plan approved later cannot retitle the project away from its repository's name. A project that has no repository when a plan is approved (for example it was created while GitHub sync was off) gets one then. While a project waits for its plan, the header no longer offers **Create GitHub repository**. The fallback name no longer ends on a connector ("Tenho uma padaria pequena e" becomes "Tenho uma padaria pequena"; pt, es and en connectors, accents folded), and a failed naming call is logged as a warning. Repositories that already exist are not renamed.
+
+
 ## [1.12.0-beta.8] — 2026-12-04
 
 ### Changed

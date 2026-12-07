@@ -155,6 +155,41 @@ describe('RepoNotices: failed and diverged', () => {
   })
 })
 
+describe('RepoNotices: repository created when the plan is approved', () => {
+  const text = /created when you approve the plan/
+
+  test('a project being briefed with no repository says it is coming, while GitHub is ready', () => {
+    wrap(<RepoNotices repo={null} archived={false} phase="briefing" />)
+    expect(screen.getByRole('status')).toHaveTextContent(text)
+  })
+
+  test.each([
+    ['a project that is being built', { repo: null, phase: 'building' }],
+    ['a project that already has a repository', { repo: repo(), phase: 'briefing' }],
+  ])('%s does not say it', (_name, props) => {
+    wrap(<RepoNotices repo={props.repo} archived={false} phase={props.phase} />)
+    expect(screen.queryByText(text)).not.toBeInTheDocument()
+  })
+
+  test('an archived project does not say it', () => {
+    wrap(<RepoNotices repo={null} archived phase="briefing" />)
+    expect(screen.queryByText(text)).not.toBeInTheDocument()
+  })
+
+  test('it does not promise a repository when GitHub is not ready', () => {
+    status = { data: { ...okStatus, eligible: false, reason: 'github_not_configured' } }
+    wrap(<RepoNotices repo={null} archived={false} phase="briefing" />)
+    expect(screen.queryByText(text)).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent('saved in Orbit only')
+  })
+
+  test('it does not flash while the status is loading', () => {
+    status = { data: undefined }
+    wrap(<RepoNotices repo={null} archived={false} phase="briefing" />)
+    expect(screen.queryByText(text)).not.toBeInTheDocument()
+  })
+})
+
 describe('RepoNotices: saved in Orbit only', () => {
   test.each([
     ['github_not_configured', /Connect GitHub to also keep a copy/],
@@ -214,6 +249,23 @@ describe('RepoNotices: saved in Orbit only', () => {
     await userEvent.setup().click(screen.getByRole('button', { name: 'Dismiss this notice' }))
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
     spy.mockRestore()
+  })
+})
+
+describe('RepoActions: while the plan is awaited', () => {
+  const create = /Create GitHub repository/
+
+  test('no Create button for a project being briefed that has no repository', () => {
+    wrap(<RepoActions sessionId="s1" title="My App" repo={null} archived={false} published={false} phase="briefing" />)
+    expect(screen.queryByRole('button', { name: create })).not.toBeInTheDocument()
+  })
+
+  test.each([
+    ['a project being built', null, 'building'],
+    ['a briefed project whose creation failed', repo({ state: 'failed', html_url: '', name: 'x' }), 'briefing'],
+  ])('%s still offers Create', (_name, current, phase) => {
+    wrap(<RepoActions sessionId="s1" title="My App" repo={current} archived={false} published={false} phase={phase} />)
+    expect(screen.getByRole('button', { name: create })).toBeInTheDocument()
   })
 })
 

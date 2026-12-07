@@ -30,6 +30,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -132,6 +133,9 @@ type BuilderHandler struct {
 	previewSigner PreviewTokenSigner
 	deployFactory DeployProviderFactory
 	naming        func(ctx context.Context) provider.Provider
+	// bg tracks the repository creations that run after a response was written
+	// (createRepoAfterResponse); WaitBackground waits for them.
+	bg sync.WaitGroup
 }
 
 // NewBuilderHandler builds the handler. pool is the zeep_system pool (settings,

@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 import { Icon } from '@/components/ui/icon'
 import { useApps, useBuilderSessions, useStartBuilderProject, type BuilderBackendChoice } from '@/lib/api'
 import { recentSessions } from '@/components/layout/SimpleSidebar'
@@ -16,6 +17,8 @@ const SUGGESTIONS = [
   { title: 'home.suggestion4', prompt: 'home.suggestion4Prompt' },
 ] as const
 const CONTINUE_LIMIT = 3
+// Same cap as POST /builder/sessions (CreateBuilderSessionInput.title).
+const MAX_TITLE_LENGTH = 120
 
 /**
  * Chat home (`/`, simple shell): describe an app, get a project. Creates the session and
@@ -31,6 +34,8 @@ export default function HomeChatPage() {
   const recents = recentSessions(sessions, CONTINUE_LIMIT)
 
   const [prompt, setPrompt] = useState('')
+  // Optional: empty, the server names the project (and its GitHub repository) itself.
+  const [projectName, setProjectName] = useState('')
   // "New backend" stays the default (decided with the T11h measurement in builder-no-backend
   // validation.md): "No backend" now works for an app too (plan, Add a backend, data plan), but it
   // costs an extra click and a planning round, and there is no usage data on which case is more
@@ -51,8 +56,15 @@ export default function HomeChatPage() {
           ? { mode: 'new' }
           : { mode: 'existing', app_id: backendValue }
     start.mutate(
-      { prompt, backend, locale: i18n.language },
-      { onSuccess: (session) => navigate(`/builder/${session.id}`) },
+      { prompt, backend, locale: i18n.language, title: projectName.trim() || undefined },
+      {
+        onSuccess: (session) => {
+          if (session.repoKeepsName && session.repo) {
+            toast.info(t('home.repoKeepsName', { name: session.repo.name }))
+          }
+          navigate(`/builder/${session.id}`)
+        },
+      },
     )
   }
 
@@ -104,6 +116,28 @@ export default function HomeChatPage() {
         <p id="home-prompt-hint" className="sr-only">
           {t('home.composerHint')}
         </p>
+
+        <div className="mt-3">
+          <label htmlFor="home-project-name" className="mb-1 block text-[12px] text-[var(--text-secondary)]">
+            {t('home.projectNameLabel')}
+          </label>
+          <input
+            id="home-project-name"
+            type="text"
+            value={projectName}
+            onChange={(e) => setProjectName(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                e.preventDefault()
+                submit()
+              }
+            }}
+            readOnly={pending}
+            maxLength={MAX_TITLE_LENGTH}
+            placeholder={t('home.projectNamePlaceholder')}
+            className="block w-full rounded-[8px] border border-[var(--border)] bg-transparent px-2.5 py-1.5 text-[13px] text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          />
+        </div>
 
         <div className="mt-3 flex items-center justify-between gap-3">
           <select

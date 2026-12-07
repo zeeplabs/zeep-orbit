@@ -2,8 +2,10 @@ package dashboard
 
 // builder_repo_create.go — the GitHub repository of a new builder session
 // (GHS-01, GHS-02, GHS-03). CreateSession calls createSessionRepo as its very
-// last step: the session, the workspace and the initial snapshot already
-// exist, so nothing here can fail the create. A problem is recorded as a
+// last step, unless the project still has no name of its own and a plan to
+// approve (repoWaitsForPlan); then the approval creates it. The session, the
+// workspace and the initial snapshot already exist, so nothing here can fail the
+// create. A problem is recorded as a
 // builder_repos row in state failed with a fixed reason code; the raw GitHub
 // error only goes to the server log.
 
@@ -16,6 +18,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"go.uber.org/zap"
 
+	"github.com/zeeplabs/zeep-orbit/internal/agent/store"
 	"github.com/zeeplabs/zeep-orbit/internal/github"
 	"github.com/zeeplabs/zeep-orbit/internal/githubsync"
 )
@@ -133,6 +136,94 @@ func firstFreeRepoName(ctx context.Context, c repoExister, owner, base string) (
 		}
 	}
 	return base, false, nil
+}
+
+// repoWaitsForPlan reports whether a new session's repository is not created at
+// session creation but when its build plan is approved. The plan gives the
+// project its final name and a repository cannot be renamed without changing its
+// URL, so a project that still has no name of its own waits. Nothing waits when
+// the user chose a project name or a repository name (both are used as typed) or
+// when there is no briefing phase (no plan will rename the project).
+func repoWaitsForPlan(phase string, titleLocked bool, requestedName string) bool {
+	return phase == store.PhaseBriefing && !titleLocked && requestedName == ""
+}
+
+// createRepoAfterResponse starts createRepoForApprovedPlan in the background. The
+// caller has already answered the request: the repository creation makes several
+// GitHub calls and must not delay the approval, the build or the answer (the server
+// drops a response after 15 s). It owns its context, so it outlives the request.
+func (h *BuilderHandler) createRepoAfterResponse(userID, sessionID string) {
+	h.bg.Add(1)
+	go func() {
+		defer h.bg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				h.logger.Error("builder repo: panic creating the held-back repository",
+					zap.String("session_id", sessionID), zap.Any("panic", r))
+			}
+		}()
+		h.createRepoForApprovedPlan(context.Background(), userID, sessionID)
+	}()
+}
+
+// WaitBackground blocks until every repository creation started by
+// createRepoAfterResponse has finished (tests, and an orderly shutdown).
+func (h *BuilderHandler) WaitBackground() { h.bg.Wait() }
+
+// createRepoForApprovedPlan creates the repository held back by repoWaitsForPlan,
+// named after the project's title as it stands now (the plan's title, or the
+// user's if they renamed the project meanwhile), and then pins that title: the
+// repository cannot be renamed, so a plan revised later must not move the title
+// away from it. It runs under the project lock, the same one the create route
+// takes, so a click on Create at the same time cannot make two repositories; a
+// busy lock means that route is creating it. It does nothing when the project is
+// archived, already has a repository row (a failed one included), or is linked to
+// a frontend app (GHS-20). A problem is a failed row or a log line, never an
+// error for the caller: the project can still get a repository from the create
+// route.
+func (h *BuilderHandler) createRepoForApprovedPlan(ctx context.Context, userID, sessionID string) {
+	ctx = context.WithoutCancel(ctx)
+	log := h.logger.With(zap.String("session_id", sessionID))
+	sess, err := h.store.GetSession(ctx, userID, sessionID)
+	if err != nil {
+		log.Warn("builder repo: read session for the held-back repository failed", zap.Error(err))
+		return
+	}
+	if sess.Status == store.SessionArchived || sess.FrontendAppID != nil {
+		return
+	}
+
+	syncStore := githubsync.NewPGStore(h.pool)
+	lock, err := syncStore.TryLock(ctx, sessionID)
+	if errors.Is(err, githubsync.ErrLocked) {
+		log.Info("builder repo: project busy, the repository is being created elsewhere")
+		return
+	}
+	if err != nil {
+		log.Warn("builder repo: lock the project for the held-back repository failed", zap.Error(err))
+		return
+	}
+	defer lock.Release()
+
+	// Looked at under the lock: the create route may have recorded one while this waited.
+	if _, err := syncStore.GetRepo(ctx, sessionID); !errors.Is(err, githubsync.ErrNotFound) {
+		if err != nil {
+			log.Warn("builder repo: read the repository row for the held-back repository failed", zap.Error(err))
+		}
+		return
+	}
+	view, err := h.createSessionRepo(ctx, sessionID, sess.Title, "")
+	if err != nil || view == nil {
+		return
+	}
+	if view.HTMLURL != "" && !sess.TitleLocked {
+		if err := h.store.LockTitle(ctx, sessionID); err != nil {
+			log.Warn("builder repo: lock the title after naming the repository", zap.Error(err))
+		}
+	}
+	if h.pokeSync != nil {
+		h.pokeSync()
+	}
 }
 
 // createSessionRepo creates the private empty repository of a just-created
