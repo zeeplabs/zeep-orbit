@@ -9,6 +9,19 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.12.0] — 2026-12-07
+
+First stable release of the 1.12 line: the **AI Frontend Builder** (describe a frontend in a chat, preview it live against a backend app, publish it), published as `v1.12.0-beta.1` to `v1.12.0-beta.9` and promoted unchanged. This section adds no code since beta.9. The detailed entries of each pre-release are kept below, from `[1.12.0-beta.9]` down to `[1.12.0-beta.1]`.
+
+### Read before upgrading from 1.11.x
+
+- **The builder is off by default.** Without `BUILDER_URL` an installation behaves as in v1.11.x, apart from the points below.
+- **Encryption keys are required (beta.8).** Encrypted credentials no longer fall back to an all-zero key: set `DASHBOARD_BOOTSTRAP_SECRET` (Docker Compose now requires it). Credentials saved under the zero key cannot be read and must be entered again; Google login stays off while its saved config cannot be decrypted. See `[1.12.0-beta.8]`.
+- **Behavior changes with the builder on (beta.1):** `planning_mode` defaults to `required`; `openai` and `anthropic` accept only catalog models, with costs in USD; changing the `openai_compatible` base URL without a new key drops the stored key.
+- **Landing page (beta.1):** simple-mode users on an installation where the builder is available land on the chat home instead of `/apps`.
+- **Docker Compose (beta.1):** the `zeep` service joins `default` and `builder_internal`.
+- **Documentation URLs (beta.8):** they now carry the language (`/en/...`, `/pt-BR/...`).
+
 ## [1.12.0-beta.9] — 2026-12-07
 
 ### Added
