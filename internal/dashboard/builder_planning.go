@@ -301,6 +301,8 @@ func (h *BuilderHandler) ApprovePlan(w http.ResponseWriter, r *http.Request) {
 				zap.String("session_id", sess.ID), zap.Error(err))
 		}
 	}
+	// The repository was held back until the project had its final name.
+	h.createRepoForApprovedPlan(r.Context(), user.ID, sess.ID)
 	if h.poke != nil {
 		h.poke()
 	}

@@ -184,3 +184,19 @@ func TestBuilderCreate_ExplicitTitleWinsAndSkipsTheModel(t *testing.T) {
 		t.Errorf("the model was called %d times for an explicit title", f.calls)
 	}
 }
+
+func TestFallbackProjectNames_DropsDanglingConnectors(t *testing.T) {
+	cases := map[string]string{
+		"Tenho uma padaria pequena e quero controlar o estoque": "Tenho uma padaria pequena",
+		"Controle de estoque para":                              "Controle de estoque",
+		"A loja do":                                             "A loja",
+		"Agenda de consultas, e":                                "Agenda de consultas",
+		"Estoque":                                               "Estoque",
+		"de":                                                    "de",
+	}
+	for prompt, want := range cases {
+		if got := fallbackProjectNames(prompt).Title; got != want {
+			t.Errorf("fallbackProjectNames(%q).Title = %q, want %q", prompt, got, want)
+		}
+	}
+}
