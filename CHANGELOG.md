@@ -24,6 +24,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - **`GET /{app}/auth/me` (and the `PATCH`/`PUT` responses) now include `role`** (closes #80). It is read from the user's row, not from the token, so a promotion or demotion made in the dashboard shows up right away instead of at the next sign-in. Clients no longer need to decode the JWT or keep their own copy of the role. Additive: existing clients are unaffected. The generated API docs list it in the user schema.
 - **Dashboard: "Allowed redirect URLs" field** on the app Login tab (Google), with a warning when the list is empty. The list is also returned by `orbit_list_app_auth_providers` and documented in the generated API docs.
 
+### Documentation
+
+- **AI Frontend Builder: the docs now say that Orbit detects network isolation but does not create it outside the shipped Helm, Kustomize and Compose manifests.** `docs/en/ai-frontend-builder.md` and the pt-BR twin gain a platform matrix (Kubernetes, Compose, Swarm, ECS/Fargate, Nomad, Podman, plain `docker run`, Easypanel) where each cell is tagged VERIFIED, DOCUMENTED or UNKNOWN. Only Docker and Compose reachability was tested; the rest is stated as untested. They also record that Kubernetes NetworkPolicy does nothing on a cluster whose CNI does not enforce it (observed on EKS Auto Mode), that the chart's DNS rule assumes `kube-dns` pods (EKS Auto Mode pods use a fixed resolver IP), and that empty network namespaces for build steps are not possible under seccomp `RuntimeDefault` with all capabilities dropped. The spec for the follow-up work is under `.specs/features/builder-network-isolation/`. No code or chart change.
+
 ### Fixed
 
 - **`PUT /{app}/auth/me` works.** All six SDK clients (Go, Python, TypeScript, Rust, Java, PHP) send `PUT` for `updateMe`, but the server only had `PATCH` and answered `405`. `PUT` is now an alias of `PATCH` (same handler: only the fields present are updated). The generated API docs list both; the `PATCH` operation id changes from `auth_me_put_<app>` to `auth_me_patch_<app>`, and `auth_me_put_<app>` now names the `PUT` operation.
