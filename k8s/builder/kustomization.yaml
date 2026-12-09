@@ -50,3 +50,10 @@ patches:
             secretKeyRef:
               name: zeep-orbit-builder-secret
               key: BUILDER_SHARED_SECRET
+      # Optional: refuse new builder sessions and turns unless the builder's
+      # network self-test reports "verified" (see the Isolation model docs).
+      # - op: add
+      #   path: /spec/template/spec/containers/0/env/-
+      #   value:
+      #     name: BUILDER_REQUIRE_NETWORK_ISOLATION
+      #     value: "true"

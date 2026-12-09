@@ -35,6 +35,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -60,6 +61,10 @@ const (
 	// EnvBuilderSharedSecret is the HMAC key shared with the builder (request and
 	// preview tokens). Required when BUILDER_URL is set.
 	EnvBuilderSharedSecret = "BUILDER_SHARED_SECRET"
+	// EnvBuilderRequireNetworkIsolation makes the builder unavailable for new
+	// sessions and turns unless its network self-test reports "verified".
+	// Optional, default false.
+	EnvBuilderRequireNetworkIsolation = "BUILDER_REQUIRE_NETWORK_ISOLATION"
 )
 
 const (
@@ -91,6 +96,8 @@ type BuilderRuntimeConfig struct {
 	// HTTPClient is the client for the builder daemon (default: a plain client;
 	// builder calls are bounded by their contexts, not a client timeout).
 	HTTPClient *http.Client
+	// RequireNetworkIsolation is BUILDER_REQUIRE_NETWORK_ISOLATION (default false).
+	RequireNetworkIsolation bool
 }
 
 // BuilderRuntime is the running builder: see the file comment. Build one with
@@ -117,6 +124,9 @@ type BuilderRuntime struct {
 	// SetAttachBackend). Read for every turn by prepareDeps.
 	attach atomic.Pointer[agent.AttachFunc]
 
+	// requireNetworkIsolation is handed to the handler (HandlerConfig).
+	requireNetworkIsolation bool
+
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -125,12 +135,32 @@ type BuilderRuntime struct {
 // NewBuilderRuntimeFromEnv reads BUILDER_URL, BUILDER_SHARED_SECRET and
 // BUILDER_WORKER_CONCURRENCY. It returns (nil, nil) when BUILDER_URL is empty.
 func NewBuilderRuntimeFromEnv(pool *db.Pool, logger *slog.Logger) (*BuilderRuntime, error) {
+	require, err := parseRequireNetworkIsolation(os.Getenv(EnvBuilderRequireNetworkIsolation))
+	if err != nil {
+		return nil, err
+	}
 	return NewBuilderRuntime(pool, BuilderRuntimeConfig{
-		URL:          os.Getenv(EnvBuilderURL),
-		SharedSecret: os.Getenv(EnvBuilderSharedSecret),
-		Concurrency:  agent.WorkerConcurrencyFromEnv(),
-		Logger:       logger,
+		URL:                     os.Getenv(EnvBuilderURL),
+		SharedSecret:            os.Getenv(EnvBuilderSharedSecret),
+		Concurrency:             agent.WorkerConcurrencyFromEnv(),
+		Logger:                  logger,
+		RequireNetworkIsolation: require,
 	})
+}
+
+// parseRequireNetworkIsolation reads BUILDER_REQUIRE_NETWORK_ISOLATION: empty
+// is false (the default); otherwise a strconv.ParseBool value. The error names
+// the variable and never echoes the value.
+func parseRequireNetworkIsolation(v string) (bool, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return false, nil
+	}
+	b, err := strconv.ParseBool(v)
+	if err != nil {
+		return false, fmt.Errorf("builder: %s must be true or false", EnvBuilderRequireNetworkIsolation)
+	}
+	return b, nil
 }
 
 // NewBuilderRuntime wires the builder. It returns (nil, nil) when cfg.URL is
@@ -170,6 +200,8 @@ func NewBuilderRuntime(pool *db.Pool, cfg BuilderRuntimeConfig) (*BuilderRuntime
 		pool: pool, store: st, sandbox: sb, signer: signer, log: log,
 		skills:       skillSrc,
 		providerHTTP: newAIProviderHTTPClient(nil),
+
+		requireNetworkIsolation: cfg.RequireNetworkIsolation,
 	}
 
 	deps := agent.Deps{
@@ -251,6 +283,8 @@ func (rt *BuilderRuntime) HandlerConfig() BuilderHandlerConfig {
 		PokeSync:         rt.syncRunner.Poke,
 		NamingProvider:   rt.namingProvider,
 		SetAttachBackend: rt.SetAttachBackend,
+
+		RequireNetworkIsolation: rt.requireNetworkIsolation,
 	}
 }
 

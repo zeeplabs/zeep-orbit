@@ -181,6 +181,21 @@ builder:
     size: 10Gi
     storageClass: ""
     accessMode: ReadWriteOnce
+  # Network self-test. The builder checks, from its own container, whether the
+  # platform really isolates it: it tries to reach destinations that must be
+  # blocked (the public canary, the Orbit Service, any extras) and, as a
+  # positive control, the registry proxy. Orbit reports the result to
+  # superadmins in GET /dashboard/api/builder/status. "verified" only means
+  # the canaries were unreachable at the last check, not that nothing else is.
+  # Orbit does not create network isolation; see the Isolation model docs.
+  #
+  # false (default): the result is only reported. true: Orbit refuses new
+  # sessions and turns (not running ones) unless the result is "verified".
+  requireNetworkIsolation: false
+  networkCheck:
+    publicAddr: ""              # empty = 1.1.1.1:443; "off" disables the public canary
+    extraAddrs: []              # extra host:port canaries that must be unreachable
+    interval: ""                # empty = 5m (minimum 30s)
   networkPolicy:
     enabled: true
     # NetworkPolicy is only a declaration: if the cluster's CNI does not

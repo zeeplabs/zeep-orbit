@@ -1956,6 +1956,11 @@ export type BuilderUnavailableReason =
   | 'model_not_in_catalog' // the openai/anthropic row holds a model the catalog cannot price
   | 'budget_not_configured' // a token cap is 0 (unset): every turn would end budget_exceeded
   | 'builder_unreachable' // builder health probe failed
+  | 'network_isolation_unverified' // BUILDER_REQUIRE_NETWORK_ISOLATION is on and the self-test could not prove isolation
+  | 'network_isolation_failed' // BUILDER_REQUIRE_NETWORK_ISOLATION is on and the builder reached something it must not
+
+/** The builder's network self-test state. Superadmin only; absent for anyone else. */
+export type BuilderNetworkIsolation = 'verified' | 'unverified' | 'failed'
 
 /**
  * builder_settings.planning_mode: 'required' starts new sessions with questions and a plan,
@@ -1969,6 +1974,11 @@ export interface BuilderStatus {
   reason: BuilderUnavailableReason
   /** The planning setting, readable by any user. Empty when the builder is not wired. */
   planning_mode: BuilderPlanningMode | ''
+  /**
+   * The builder's network self-test state. Only a superadmin gets it, and only when the builder
+   * answered its health check; any other caller sees just `available` and `reason`.
+   */
+  network_isolation?: BuilderNetworkIsolation
 }
 
 // -- Sessions / turns --

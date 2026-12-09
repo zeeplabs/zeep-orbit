@@ -14,6 +14,9 @@ services:
       # in .env and start with `docker compose --profile builder up -d`.
       BUILDER_URL: ${BUILDER_URL:-}
       BUILDER_SHARED_SECRET: ${BUILDER_SHARED_SECRET:-}
+      # Set to true to refuse new builder sessions and turns unless the builder's
+      # network self-test reports "verified" (the builder networks are internal).
+      BUILDER_REQUIRE_NETWORK_ISOLATION: ${BUILDER_REQUIRE_NETWORK_ISOLATION:-}
     # Not on builder_internal: generated code in the builder must not reach
     # zeep:8080. zeep calls the builder through builder-edge instead.
     networks:

@@ -263,6 +263,23 @@ type HealthResponse struct {
 	// SiteTemplateVersion is the TEMPLATE_VERSION of the site template ("" when
 	// the image has none).
 	SiteTemplateVersion string `json:"site_template_version"`
+	// NetworkIsolation is the result of the network self-test (see
+	// netcheck.go). Absent when the builder runs no self-test (an older
+	// builder): Orbit then treats the isolation as unverified.
+	NetworkIsolation *NetworkIsolationHealth `json:"network_isolation,omitempty"`
+}
+
+// NetworkIsolationHealth is the part of GET /v1/health that carries the
+// self-test result. It holds a state and a reason code only: no host, port or
+// canary address ever appears in it.
+type NetworkIsolationHealth struct {
+	// State is "verified", "unverified" or "failed".
+	State string `json:"state"`
+	// Reason is a code explaining unverified and failed; empty when verified.
+	Reason string `json:"reason,omitempty"`
+	// CheckedAt is when the last check finished (RFC 3339); absent before the
+	// first check.
+	CheckedAt *time.Time `json:"checked_at,omitempty"`
 }
 
 // ---- configuration ----
@@ -288,6 +305,9 @@ type ServerConfig struct {
 	MaxActiveSessions int
 	// Version is reported by health (default "dev").
 	Version string
+	// NetCheck is the network self-test whose result health reports. Optional:
+	// without it health carries no network_isolation field.
+	NetCheck *NetChecker
 	// Logger receives one line per request (default slog.Default()).
 	Logger *slog.Logger
 }
@@ -307,6 +327,7 @@ type Server struct {
 	git          *GitRepo
 	capacity     int
 	version      string
+	netCheck     *NetChecker
 	log          *slog.Logger
 
 	active     *activeTracker
@@ -356,6 +377,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		git:          cfg.Git,
 		capacity:     capacity,
 		version:      version,
+		netCheck:     cfg.NetCheck,
 		log:          logger,
 		active:       &activeTracker{capacity: capacity, counts: make(map[string]int)},
 		// Init cap: all file bytes plus a tar header and padding (up to 1 KiB)
@@ -850,13 +872,23 @@ func (s *Server) handleLiveness(w http.ResponseWriter, _ *http.Request) {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request, _ *call) {
-	writeJSON(w, http.StatusOK, HealthResponse{
+	resp := HealthResponse{
 		Active:                 s.active.count(),
 		Capacity:               s.capacity,
 		Version:                s.version,
 		DefaultTemplateVersion: s.templateVersion(filepath.Join(s.templatesDir, DefaultTemplateName)),
 		SiteTemplateVersion:    s.templateVersion(filepath.Join(s.templatesDir, SiteTemplateName)),
-	})
+	}
+	if s.netCheck != nil {
+		st := s.netCheck.Status()
+		ni := &NetworkIsolationHealth{State: string(st.State), Reason: st.Reason}
+		if !st.CheckedAt.IsZero() {
+			at := st.CheckedAt.UTC()
+			ni.CheckedAt = &at
+		}
+		resp.NetworkIsolation = ni
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 // templateVersion returns the TEMPLATE_VERSION of dir, or "".

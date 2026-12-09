@@ -48,6 +48,11 @@ const (
 	BuilderReasonModelNotInCatalog     = "model_not_in_catalog"    // openai/anthropic row holds a model the catalog cannot price
 	BuilderReasonBudgetNotConfigured   = "budget_not_configured"   // a token cap is 0 (unset): every turn would end budget_exceeded
 	BuilderReasonBuilderUnreachable    = "builder_unreachable"     // builder Health failed
+
+	// Only with BUILDER_REQUIRE_NETWORK_ISOLATION: the builder's network self-test
+	// did not report "verified".
+	BuilderReasonNetworkIsolationUnverified = "network_isolation_unverified" // the self-test could not prove isolation (or the builder reports none)
+	BuilderReasonNetworkIsolationFailed     = "network_isolation_failed"     // the builder reached something that must be blocked
 )
 
 // Limits of the create-session request.
@@ -88,6 +93,10 @@ type BuilderStatus struct {
 	// so the UI of any user knows whether to offer planning. Empty when the
 	// settings could not be read (builder not wired).
 	PlanningMode string `json:"planning_mode"`
+	// NetworkIsolation is the builder's network self-test state ("verified",
+	// "unverified" or "failed"). Present only for a superadmin and only when the
+	// builder answered its health check: it is never a host, port or address.
+	NetworkIsolation string `json:"network_isolation,omitempty"`
 }
 
 // availability evaluates the builder gate in this order, cheapest first:
@@ -148,20 +157,41 @@ func (h *BuilderHandler) availability(ctx context.Context) (BuilderStatus, sandb
 		st.Reason = BuilderReasonBuilderUnreachable
 		return st, sandbox.Health{}, nil
 	}
+	// Network isolation (builder-network-isolation). The state comes from this
+	// very health answer, on every call and on every replica: nothing is kept
+	// between requests. Unknown or missing counts as unverified. It only gates
+	// NEW sessions and turns (requireAvailable); a turn already running is not
+	// touched.
+	iso := sandbox.ParseNetworkIsolation(string(health.NetworkIsolation))
+	st.NetworkIsolation = string(iso)
+	if h.requireNetworkIsolation && iso != sandbox.IsolationVerified {
+		if iso == sandbox.IsolationFailed {
+			st.Reason = BuilderReasonNetworkIsolationFailed
+		} else {
+			st.Reason = BuilderReasonNetworkIsolationUnverified
+		}
+		return st, health, nil
+	}
 	st.Available = true
 	return st, health, nil
 }
 
 // Status handles GET /dashboard/api/builder/status for any authenticated user
-// (AFB-03). It answers 200 whether or not a builder is wired.
+// (AFB-03). It answers 200 whether or not a builder is wired. Every user gets
+// available and reason; the detailed network_isolation state is for a
+// superadmin only (it describes the installation's security posture).
 func (h *BuilderHandler) Status(w http.ResponseWriter, r *http.Request) {
-	if _, ok := h.requireUser(w, r); !ok {
+	user, ok := h.requireUser(w, r)
+	if !ok {
 		return
 	}
 	st, _, err := h.availability(r.Context())
 	if err != nil {
 		h.serverError(w, r, err)
 		return
+	}
+	if user.Role != "superadmin" {
+		st.NetworkIsolation = ""
 	}
 	writeJSON(w, http.StatusOK, st)
 }
