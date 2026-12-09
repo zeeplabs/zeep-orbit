@@ -24,6 +24,10 @@ func TestParsePattern_Valid(t *testing.T) {
 		{"http://[::1]:*/cb/*", "http://[::1]:*/cb/*"},
 		{"http://localhost:5173", "http://localhost:5173/"},
 		{"http://localhost:80/", "http://localhost/"},
+		{"https://10.0.0.1/cb", "https://10.0.0.1/cb"},
+		{"https://[2001:db8::1]:8443/cb", "https://[2001:db8::1]:8443/cb"},
+		{"https://app1.example.com/cb", "https://app1.example.com/cb"},
+		{"https://123abc.example/cb", "https://123abc.example/cb"},
 		{"https://127.0.0.1:*/cb", "https://127.0.0.1:*/cb"},
 	}
 	for _, tt := range tests {
@@ -78,6 +82,24 @@ func TestParsePattern_Invalid(t *testing.T) {
 		"https://app.example.com:/cb",
 		"https:///cb",
 		"https://app.example.com/c\nb",
+		// IP hosts must be canonical: browsers read these as other addresses
+		"https://0x7f.1/cb",
+		"https://2130706433/cb",
+		"https://127.1/cb",
+		"https://127.000.000.001/cb",
+		"https://1.2.3.04/cb",
+		"https://1.2.3/cb",
+		"https://256.1.1.1/cb",
+		"https://[0:0:0:0:0:0:0:1]/cb",
+		"https://[::0001]/cb",
+		"https://[::FFFF:127.0.0.1]/cb",
+		"https://[::ffff:7f00:1]/cb",
+		"https://[1::2::3]/cb",
+		"https://[example.com]/cb",
+		"https://app.example.com]/cb",
+		"https://[app.example.com/cb",
+		"http://[::1/cb",
+		"https://10.0.0.1:99999/cb",
 		"https://exİmple.com/cb",    // U+0130 lowercases to ASCII "i" in Go
 		"https://bücher.example/cb", // IDN must be punycode
 		"https://app.example.com/cb\x00",
@@ -288,5 +310,20 @@ func TestRedactedTarget(t *testing.T) {
 	}
 	if got := RedactedTarget("not a url"); got != "<unparseable>" {
 		t.Fatalf("RedactedTarget(garbage) = %q", got)
+	}
+}
+
+func TestCheckPath(t *testing.T) {
+	ok := map[string]string{"": "/", "/": "/", "/a": "/a", "/a/b/": "/a/b/", "/a-b_c.d": "/a-b_c.d"}
+	for in, want := range ok {
+		got, err := checkPath(in)
+		if err != nil || got != want {
+			t.Fatalf("checkPath(%q) = %q, %v; want %q, nil", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"a", "/%2e", "/a%2Fb", "/.", "/..", "/a/./b", "/a/../b", "//", "/a//b", "/%"} {
+		if got, err := checkPath(in); err == nil {
+			t.Fatalf("checkPath(%q) = %q, want error", in, got)
+		}
 	}
 }

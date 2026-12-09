@@ -57,6 +57,7 @@ import {
   type StatusTone,
 } from "@/components/patterns";
 import { formatDate } from "@/lib/format";
+import { parseRedirectAllowlist, redirectAllowlistToText } from "@/lib/redirectAllowlist";
 import { Notice } from "./settings/builderSettingsParts";
 import { useFormDirtyGuard } from "@/lib/useUnsavedChangesGuard";
 
@@ -300,12 +301,6 @@ function DatabaseTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data
   );
 }
 
-// One URL per line; blank lines and surrounding spaces are dropped. The server validates
-// and normalizes each entry (scheme/host lowercased, duplicates removed).
-function parseRedirectAllowlist(value: string): string[] {
-  return value.split("\n").map((line) => line.trim()).filter(Boolean);
-}
-
 function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]> }) {
   const { t } = useTranslation();
   const updateApp = useUpdateApp();
@@ -340,7 +335,7 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
       allowedDomains: googleSaved?.enabled ? (googleSaved.allowed_domains || []).join(", ") : "",
       // Loaded even while Google is off (unlike the fields above), so saving with the
       // provider disabled sends the stored list back instead of wiping it.
-      redirectAllowlist: (googleSaved?.redirect_allowlist || []).join("\n"),
+      redirectAllowlist: redirectAllowlistToText(googleSaved?.redirect_allowlist),
     },
     loginValues,
   );
@@ -348,7 +343,7 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
   useEffect(() => {
     setAuthEmail(app.auth_email_enabled);
     const providers = (app as any).auth_providers;
-    setGoogleRedirectAllowlist((providers?.google?.redirect_allowlist || []).join("\n"));
+    setGoogleRedirectAllowlist(redirectAllowlistToText(providers?.google?.redirect_allowlist));
     if (providers?.google?.enabled) {
       setGoogleEnabled(true);
       setGoogleClientId(providers.google.client_id || "");

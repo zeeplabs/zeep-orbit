@@ -17,6 +17,7 @@ package redirectallow
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"strconv"
@@ -92,6 +93,63 @@ func isASCII(s string) bool {
 		}
 	}
 	return true
+}
+
+// isNumericLabel reports whether a host label is all decimal digits or a
+// 0x-prefixed hex number. The WHATWG URL parser treats a host whose last
+// label is numeric as an IPv4 address, in any of its legacy forms.
+func isNumericLabel(label string) bool {
+	if label == "" {
+		return false
+	}
+	digits := true
+	for i := 0; i < len(label); i++ {
+		if label[i] < '0' || label[i] > '9' {
+			digits = false
+			break
+		}
+	}
+	if digits {
+		return true
+	}
+	if len(label) > 2 && (label[:2] == "0x" || label[:2] == "0X") {
+		for i := 2; i < len(label); i++ {
+			c := label[i]
+			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F') {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// checkCanonicalHost rejects hosts that Go and browsers read differently,
+// so a saved entry always shows the host a browser really reaches: IP
+// addresses must be written in canonical form (dotted-quad IPv4 without
+// leading zeros; IPv6 in its shortest form, in brackets), and square
+// brackets may only wrap an IPv6 address. Browsers would otherwise send
+// "https://127.1", "https://2130706433" or "https://0x7f.1" to 127.0.0.1.
+func checkCanonicalHost(host, authority string) error {
+	bracketed := strings.HasPrefix(authority, "[")
+	if strings.ContainsAny(host, "[]") || (!bracketed && strings.ContainsAny(authority, "[]")) {
+		return errors.New("square brackets are only allowed around an IPv6 address")
+	}
+	if bracketed || strings.Contains(host, ":") {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is6() || addr.Is4In6() || addr.String() != host {
+			return errors.New("IPv6 hosts must be written in canonical form, e.g. [::1]")
+		}
+		return nil
+	}
+	labels := strings.Split(host, ".")
+	if isNumericLabel(labels[len(labels)-1]) {
+		addr, err := netip.ParseAddr(host)
+		if err != nil || !addr.Is4() || addr.String() != host {
+			return errors.New("IPv4 hosts must be written as four decimal numbers without leading zeros, e.g. 127.0.0.1")
+		}
+	}
+	return nil
 }
 
 // hasUnsafeChars reports control characters, whitespace or a backslash.
@@ -203,6 +261,9 @@ func ParsePattern(entry string) (Pattern, error) {
 	}
 	if strings.HasSuffix(host, ".") {
 		return Pattern{}, invalid(raw, "host must not end with a dot")
+	}
+	if err := checkCanonicalHost(host, authority); err != nil {
+		return Pattern{}, invalid(raw, err.Error())
 	}
 	loopback := loopbackHosts[host]
 	switch scheme {

@@ -2,7 +2,10 @@ package auth
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -12,6 +15,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/zeeplabs/zeep-orbit/internal/config"
+	"github.com/zeeplabs/zeep-orbit/internal/db"
 	"github.com/zeeplabs/zeep-orbit/internal/registry"
 )
 
@@ -26,6 +30,11 @@ func (f *failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 }
 
 func newRedirectTestHandler(t *testing.T, appName string, allowlist any) (*AppGoogleHandler, *failingTransport, *registry.Registry) {
+	t.Helper()
+	return newRedirectTestHandlerWithPool(t, appName, allowlist, nil)
+}
+
+func newRedirectTestHandlerWithPool(t *testing.T, appName string, allowlist any, pool *db.Pool) (*AppGoogleHandler, *failingTransport, *registry.Registry) {
 	t.Helper()
 	google := map[string]any{
 		"enabled":      true,
@@ -45,7 +54,7 @@ func newRedirectTestHandler(t *testing.T, appName string, allowlist any) (*AppGo
 		AuthProviders: map[string]any{"google": google},
 	})
 	tr := &failingTransport{}
-	h := NewAppGoogleHandler(nil, reg)
+	h := NewAppGoogleHandler(pool, reg)
 	h.httpClient = &http.Client{Transport: tr}
 	return h, tr, reg
 }
@@ -201,4 +210,59 @@ func TestGoogleCallback_RevalidatesRedirect(t *testing.T) {
 			t.Fatalf("Location = %q, want allowed redirect with #error=", loc)
 		}
 	})
+}
+
+// googleTokenTransport answers Google's token endpoint with a token
+// response whose id_token carries the given subject and email.
+type googleTokenTransport struct{ sub, email string }
+
+func (g googleTokenTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	payload := base64.RawURLEncoding.EncodeToString([]byte(fmt.Sprintf(`{"sub":%q,"email":%q}`, g.sub, g.email)))
+	body := fmt.Sprintf(`{"access_token":"at","token_type":"Bearer","expires_in":3600,"id_token":"e30.%s.sig"}`, payload)
+	return &http.Response{
+		StatusCode: http.StatusOK,
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+		Body:       io.NopCloser(strings.NewReader(body)),
+	}, nil
+}
+
+// The success path: an allowed redirect gets the app JWT in the fragment
+// (query preserved), and the token identifies the signed-in end user.
+func TestGoogleCallback_DeliversTokenToAllowedRedirect(t *testing.T) {
+	const app = testSchema // _auth_users lives in the shared test schema
+	for _, tc := range []struct {
+		name, redirect, wantPrefix string
+	}{
+		{"https", "https://app.example.com/auth/done", "https://app.example.com/auth/done#token="},
+		{"query preserved", "https://app.example.com/auth/done?next=%2Fhome", "https://app.example.com/auth/done?next=%2Fhome#token="},
+		{"loopback", "http://127.0.0.1:53127/cb/Zx9_aB-3", "http://127.0.0.1:53127/cb/Zx9_aB-3#token="},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			email := "happy-" + strings.ReplaceAll(tc.name, " ", "-") + "@test.com"
+			h, _, _ := newRedirectTestHandlerWithPool(t, app, []any{
+				"https://app.example.com/auth/done", "http://127.0.0.1:*/cb/*",
+			}, testPool)
+			h.httpClient = &http.Client{Transport: googleTokenTransport{sub: "g-" + tc.name, email: email}}
+			state, err := signState([]byte(redirectTestSecret), tc.redirect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := serveGoogle(h, "/"+app+"/auth/google/callback?code=abc&state="+url.QueryEscape(state))
+			if rec.Code != http.StatusFound {
+				t.Fatalf("status = %d, want 302 (body %q)", rec.Code, rec.Body.String())
+			}
+			loc := rec.Header().Get("Location")
+			if !strings.HasPrefix(loc, tc.wantPrefix) {
+				t.Fatalf("Location = %q, want prefix %q", loc[:min(len(loc), 80)], tc.wantPrefix)
+			}
+			token := loc[strings.Index(loc, "#token=")+len("#token="):]
+			claims, err := ParseUserJWT([]byte(redirectTestSecret), token)
+			if err != nil {
+				t.Fatalf("delivered token does not parse as a user token: %v", err)
+			}
+			if claims.Email != email || claims.App != app || claims.Subject == "" {
+				t.Fatalf("claims = %+v, want email %q app %q and a user id", claims, email, app)
+			}
+		})
+	}
 }
