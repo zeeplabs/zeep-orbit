@@ -288,3 +288,24 @@ func TestGenerate_GoogleOnlyAppDocumentsEndUserPaths(t *testing.T) {
 		}
 	}
 }
+
+// /me documents PUT (what the SDK clients send) and PATCH with distinct
+// operation ids, and the user schema carries the role.
+func TestGenerate_MeDocumentsPutPatchAndRole(t *testing.T) {
+	app := &registry.App{
+		Config: config.AppConfig{Name: "myapp", Auth: config.AuthConfig{Providers: config.AuthProviders{Email: true}}},
+	}
+	spec := GenerateForApp(app)
+	me, ok := spec.Paths["/myapp/auth/me"]
+	if !ok || me.Get == nil || me.Put == nil || me.Patch == nil {
+		t.Fatalf("/myapp/auth/me must document GET, PUT and PATCH, got %+v", me)
+	}
+	ids := map[string]bool{me.Get.OperationID: true, me.Put.OperationID: true, me.Patch.OperationID: true}
+	if len(ids) != 3 {
+		t.Fatalf("operation ids must be unique: %q %q %q", me.Get.OperationID, me.Put.OperationID, me.Patch.OperationID)
+	}
+	userSchema := me.Get.Responses["200"].Content["application/json"].Schema
+	if userSchema.Properties["role"].Type != "string" {
+		t.Fatalf("user schema must include role, got %+v", userSchema.Properties)
+	}
+}

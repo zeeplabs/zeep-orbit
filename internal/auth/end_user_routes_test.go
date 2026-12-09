@@ -1,6 +1,8 @@
 package auth
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -65,6 +67,7 @@ func endUserRouter(t *testing.T) (http.Handler, *registry.Registry) {
 		r.With(mw).Post("/logout", h.Logout)
 		r.With(mw).Get("/me", h.Me)
 		r.With(mw).Patch("/me", h.UpdateMe)
+		r.With(mw).Put("/me", h.UpdateMe)
 	})
 	return r, reg
 }
@@ -172,5 +175,65 @@ func TestEndUserRoutes_RejectAppTokens(t *testing.T) {
 		if rec.Code != http.StatusUnauthorized {
 			t.Fatalf("%s %s with an app token: %d %s, want 401", tc.method, tc.path, rec.Code, rec.Body.String())
 		}
+	}
+}
+
+// role comes from _auth_users.role, not from the token: the JWT claim only
+// changes at the next sign-in, so an admin's promotion in the dashboard has
+// to show up in /me right away (issue #80).
+func TestMe_ReturnsRoleFromDatabaseNotToken(t *testing.T) {
+	router, _ := endUserRouter(t)
+	email := "role-from-db@test.com"
+	token := googleUserToken(t, "googleonly", email) // JWT claim: role "member"
+
+	rec := doReq(router, http.MethodGet, "/googleonly/auth/me", token, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET /me: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := decodeJSON(t, rec.Body)["role"]; got != "member" {
+		t.Fatalf("role = %v, want the default %q", got, "member")
+	}
+
+	if _, err := testPool.Exec(context.Background(),
+		fmt.Sprintf(`UPDATE %q."_auth_users" SET role = 'approver' WHERE email = $1`, testSchema), email); err != nil {
+		t.Fatal(err)
+	}
+	rec = doReq(router, http.MethodGet, "/googleonly/auth/me", token, nil) // same token, claim still "member"
+	if got := decodeJSON(t, rec.Body)["role"]; got != "approver" {
+		t.Fatalf("role after the dashboard changed it = %v, want %q (read from the row, not the token)", got, "approver")
+	}
+
+	// The update response carries it too.
+	rec = doReq(router, http.MethodPatch, "/googleonly/auth/me", token, map[string]any{"name": "role check"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PATCH /me: %d %s", rec.Code, rec.Body.String())
+	}
+	if got := decodeJSON(t, rec.Body)["role"]; got != "approver" {
+		t.Fatalf("PATCH /me role = %v, want %q", got, "approver")
+	}
+}
+
+// Every SDK client sends PUT for updateMe; the server only had PATCH (405).
+func TestUpdateMe_PutIsAnAliasOfPatch(t *testing.T) {
+	router, _ := endUserRouter(t)
+	token := googleUserToken(t, "googleonly", "put-alias@test.com")
+
+	rec := doReq(router, http.MethodPut, "/googleonly/auth/me", token, map[string]any{"name": "put alias user", "phone": "+5511999990000"})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /me: %d %s, want 200", rec.Code, rec.Body.String())
+	}
+	m := decodeJSON(t, rec.Body)
+	if m["name"] != "Put Alias User" || m["phone"] != "+5511999990000" {
+		t.Fatalf("PUT /me response = %+v; want the name normalized like PATCH and the phone stored", m)
+	}
+
+	// A field left out is not touched, same as PATCH.
+	rec = doReq(router, http.MethodPut, "/googleonly/auth/me", token, map[string]any{"name": "Only Name"})
+	if got := decodeJSON(t, rec.Body)["phone"]; got != "+5511999990000" {
+		t.Fatalf("phone after a PUT without it = %v, want it kept", got)
+	}
+
+	if rec := doReq(router, http.MethodPut, "/googleonly/auth/me", "", map[string]any{"name": "x"}); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("PUT /me without a token: %d, want 401", rec.Code)
 	}
 }

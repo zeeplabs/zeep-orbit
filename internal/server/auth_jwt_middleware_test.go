@@ -60,3 +60,27 @@ func TestAuthJWTMiddleware_RejectsAppTokens(t *testing.T) {
 		t.Fatalf("handler ran for an app token")
 	}
 }
+
+// The real router has PUT /{app}/auth/me next to PATCH: a missing route
+// would be a 405 (GET exists on the same path), a matched one reaches the
+// JWT middleware and answers 401 without a token.
+func TestServerRoutes_PutMeIsRegistered(t *testing.T) {
+	s := newTestServer(t)
+	ts := httptest.NewServer(s.Router())
+	defer ts.Close()
+
+	for _, method := range []string{http.MethodGet, http.MethodPatch, http.MethodPut} {
+		req, err := http.NewRequest(method, ts.URL+"/someapp/auth/me", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Fatalf("%s /{app}/auth/me without a token: %d, want 401 (route registered)", method, resp.StatusCode)
+		}
+	}
+}

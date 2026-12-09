@@ -29,6 +29,7 @@ type specTag struct {
 type pathItem struct {
 	Get    *operation `json:"get,omitempty"`
 	Post   *operation `json:"post,omitempty"`
+	Put    *operation `json:"put,omitempty"`
 	Patch  *operation `json:"patch,omitempty"`
 	Delete *operation `json:"delete,omitempty"`
 }
@@ -571,6 +572,9 @@ func addEndUserPaths(spec *Spec, appName string, security []map[string][]string)
 			"phone":      {Type: "string"},
 			"name":       {Type: "string"},
 			"avatar_url": {Type: "string"},
+			// Read from the database, not the token: the JWT role claim only
+			// changes at the next sign-in.
+			"role":       {Type: "string", ReadOnly: true},
 			"created_at": {Type: "string", Format: "date-time"},
 			"updated_at": {Type: "string", Format: "date-time"},
 		},
@@ -587,14 +591,13 @@ func addEndUserPaths(spec *Spec, appName string, security []map[string][]string)
 		},
 	}}
 
-	spec.Paths[base+"/me"] = pathItem{
-		Get: &operation{
-			Tags: []string{appName}, Summary: "Get current user", OperationID: "auth_me_get_" + appName,
-			Security:  security,
-			Responses: map[string]response{"200": {Description: "OK", Content: jsonContent(userSchema)}, "401": {Description: "Unauthorized"}},
-		},
-		Patch: &operation{
-			Tags: []string{appName}, Summary: "Update current user", OperationID: "auth_me_put_" + appName,
+	// PUT and PATCH are the same operation (the server routes PUT to the
+	// PATCH handler; the SDK clients send PUT), so both are documented.
+	// The PATCH operation used to be named "auth_me_put_<app>"; that id now
+	// belongs to the PUT operation, which behaves identically.
+	updateMe := func(operationID string) *operation {
+		return &operation{
+			Tags: []string{appName}, Summary: "Update current user", OperationID: operationID,
 			Security: security,
 			RequestBody: &requestBody{Required: true, Content: jsonContent(schemaOrRef{
 				Type: "object",
@@ -605,7 +608,17 @@ func addEndUserPaths(spec *Spec, appName string, security []map[string][]string)
 				},
 			})},
 			Responses: map[string]response{"200": {Description: "OK", Content: jsonContent(userSchema)}, "401": {Description: "Unauthorized"}},
+		}
+	}
+
+	spec.Paths[base+"/me"] = pathItem{
+		Get: &operation{
+			Tags: []string{appName}, Summary: "Get current user", OperationID: "auth_me_get_" + appName,
+			Security:  security,
+			Responses: map[string]response{"200": {Description: "OK", Content: jsonContent(userSchema)}, "401": {Description: "Unauthorized"}},
 		},
+		Put:   updateMe("auth_me_put_" + appName),
+		Patch: updateMe("auth_me_patch_" + appName),
 	}
 }
 

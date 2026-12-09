@@ -313,14 +313,17 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var id, email string
+	var id, email, role string
 	var phone, name, avatarURL *string
 	var emailConfirmedAt, lastSignInAt *time.Time
 	var createdAt, updatedAt time.Time
+	// role is read from the row, not from the token: the JWT claim only
+	// changes at the next sign-in, so a promotion or demotion made in the
+	// dashboard shows up here immediately.
 	err := h.pool.QueryRow(r.Context(),
-		fmt.Sprintf(`SELECT id, email, phone, name, avatar_url, email_confirmed_at, last_sign_in_at, created_at, updated_at FROM %q."_auth_users" WHERE id = $1`, app.SchemaName),
+		fmt.Sprintf(`SELECT id, email, phone, name, avatar_url, email_confirmed_at, last_sign_in_at, created_at, updated_at, role FROM %q."_auth_users" WHERE id = $1`, app.SchemaName),
 		user.ID,
-	).Scan(&id, &email, &phone, &name, &avatarURL, &emailConfirmedAt, &lastSignInAt, &createdAt, &updatedAt)
+	).Scan(&id, &email, &phone, &name, &avatarURL, &emailConfirmedAt, &lastSignInAt, &createdAt, &updatedAt, &role)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "user not found")
@@ -340,10 +343,13 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 		"last_sign_in_at":    lastSignInAt,
 		"created_at":         createdAt,
 		"updated_at":         updatedAt,
+		"role":               role,
 	})
 }
 
-// UpdateMe handles PATCH /{app}/auth/me (requires JWT via AuthJWTMiddleware)
+// UpdateMe handles PATCH /{app}/auth/me, and PUT /{app}/auth/me as an alias:
+// the SDK clients have always sent PUT. Both update only the fields present.
+// (requires JWT via AuthJWTMiddleware)
 func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 	app, ok := h.appWithEndUsers(w, r)
 	if !ok {
@@ -370,7 +376,7 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		body.Name = &normalized
 	}
 
-	var id, email string
+	var id, email, role string
 	var phone, name, avatarURL *string
 	var emailConfirmedAt, lastSignInAt *time.Time
 	var createdAt, updatedAt time.Time
@@ -378,9 +384,9 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		fmt.Sprintf(`UPDATE %q."_auth_users"
 			SET name = COALESCE($1, name), phone = COALESCE($2, phone), avatar_url = COALESCE($3, avatar_url), updated_at = now()
 			WHERE id = $4
-			RETURNING id, email, phone, name, avatar_url, email_confirmed_at, last_sign_in_at, created_at, updated_at`, app.SchemaName),
+			RETURNING id, email, phone, name, avatar_url, email_confirmed_at, last_sign_in_at, created_at, updated_at, role`, app.SchemaName),
 		body.Name, body.Phone, body.AvatarURL, user.ID,
-	).Scan(&id, &email, &phone, &name, &avatarURL, &emailConfirmedAt, &lastSignInAt, &createdAt, &updatedAt)
+	).Scan(&id, &email, &phone, &name, &avatarURL, &emailConfirmedAt, &lastSignInAt, &createdAt, &updatedAt, &role)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			writeError(w, http.StatusNotFound, "user not found")
@@ -400,6 +406,7 @@ func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
 		"last_sign_in_at":    lastSignInAt,
 		"created_at":         createdAt,
 		"updated_at":         updatedAt,
+		"role":               role,
 	})
 }
 
