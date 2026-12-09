@@ -183,6 +183,21 @@ builder:
     accessMode: ReadWriteOnce
   networkPolicy:
     enabled: true
+    # NetworkPolicy is only a declaration: if the cluster's CNI does not
+    # enforce it (observed on EKS Auto Mode) the builder is NOT isolated and
+    # nothing warns you. Test your cluster before enabling the builder.
+    dns:
+      # Extra DNS destinations for the builder and registry-proxy policies,
+      # as CIDRs, added next to the default peer (pods k8s-app=kube-dns in
+      # kube-system). Empty = unchanged. EKS Auto Mode has no kube-dns pods:
+      # its pods use a fixed resolver IP. Find yours with
+      #   kubectl exec <any pod> -- cat /etc/resolv.conf   (nameserver line)
+      # and list it as a /32, for example ["172.20.0.10/32"].
+      # UNVERIFIED: whether an ipBlock that matches a Service ClusterIP (as
+      # the resolver IP usually is) takes effect depends on the CNI's
+      # evaluation order (before or after Service translation). It was not
+      # tested on an enforcing CNI; check it on yours.
+      cidrs: []
   # Scheduling of the builder pod. Empty = unchanged (default scheduler).
   # Dedicated nodes with their own security group are the one isolation
   # control here that does not depend on the CNI enforcing NetworkPolicy: pin

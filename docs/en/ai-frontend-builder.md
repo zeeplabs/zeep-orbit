@@ -121,6 +121,7 @@ Relevant values (see `charts/zeep-orbit/values.yaml` for the full list):
 | `builder.resources.limits.memory` | `4Gi` | See [Sizing](#sizing). |
 | `builder.resources.limits.cpu` | `2` | |
 | `builder.persistence.size` | `10Gi` | |
+| `builder.networkPolicy.dns.cidrs` | `[]` | Kubernetes only. Extra DNS destinations (CIDRs) added to **both** policies, builder and registry proxy, next to the default peer (pods `k8s-app=kube-dns` in `kube-system`). Empty keeps the render unchanged. Needed on EKS Auto Mode, which has no `kube-dns` pods: read the resolver with `cat /etc/resolv.conf` in any pod (the `nameserver` line, for example `172.20.0.10`) and set `["172.20.0.10/32"]`. A malformed entry fails the render. **UNVERIFIED:** whether an `ipBlock` that matches a Service ClusterIP (usually the resolver's case) takes effect depends on whether the CNI evaluates policy before or after Service translation; it was not tested on an enforcing CNI, so check it on yours. It does nothing on a cluster that does not enforce NetworkPolicy. |
 | `builder.registryProxy.upstreams` | `https://registry.npmjs.org` | Becomes `REGISTRY_PROXY_UPSTREAMS`. |
 | `builder.registryProxy.tokenDefault`, `tokenCompany` | empty | Stored in a Secret of their own (`<fullname>-registry-proxy`, rendered only when a token is set) and exposed only to the proxy as `REGISTRY_PROXY_TOKEN_DEFAULT` and `REGISTRY_PROXY_TOKEN_COMPANY`. They are not in the main chart Secret, which the Orbit pods load whole with `envFrom`. |
 | `builder.nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | `{}`, `[]`, `{}`, empty | Kubernetes only. Scheduling of the builder pod. Empty renders nothing, so the default manifests are unchanged. |
@@ -160,6 +161,8 @@ kubectl create secret generic zeep-orbit-builder-secret \
 ```
 
 The manifests reference `ghcr.io/zeeplabs/zeep-orbit-builder:latest` and `ghcr.io/zeeplabs/zeep-orbit-registry-proxy:latest`. Pin the tags in your overlay.
+
+The Component has no values: to allow a cluster resolver that is not a `kube-dns` pod (EKS Auto Mode), patch both NetworkPolicies in your overlay with an extra `ipBlock` peer on port 53. `k8s/builder/networkpolicy.yaml` carries a commented example. The same ClusterIP caveat as for the Helm value applies (UNVERIFIED).
 
 ### Images
 
