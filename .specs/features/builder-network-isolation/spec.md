@@ -69,8 +69,8 @@ What this proves: the reachability pattern T1 relies on exists on Docker/Compose
 
 | ID | Item | How it will be validated |
 | --- | --- | --- |
-| U1 | Whether `clone(CLONE_NEWUSER\|CLONE_NEWNET)` works for uid 1000 under Kubernetes `RuntimeDefault` on the target EKS Auto Mode nodes. Local evidence says it is blocked by the default profile; the node's profile is **UNKNOWN**. | Run the probe in `t2-feasibility.md` as a pod on the target cluster. |
-| U2 | Whether Landlock network rules work on the target nodes. Reported: kernel 6.18.62 (above the 6.7 minimum), Bottlerocket. **UNKNOWN**: whether `landlock` is in the active LSM list, and whether `RuntimeDefault` there allows `landlock_*` syscalls. | Same probe, `landlock ABI` line. |
+| U1 | `clone(CLONE_NEWUSER\|CLONE_NEWNET)` for uid 1000 under Kubernetes `RuntimeDefault` on the target EKS Auto Mode nodes. | **RESOLVED (VERIFIED on the dev cluster)**: refused with `Operation not permitted`, and `user.max_user_namespaces` is 0 on the nodes, so the empty-network-namespace design is impossible there regardless of seccomp. Other clusters/kernels were not measured; `cluster-probe-pod.yaml` reproduces it. |
+| U2 | Whether Landlock network rules work on the target nodes. | **RESOLVED (VERIFIED on the dev cluster)**: Landlock ABI version 7 from a pod with the chart's securityContext (network rules need 4 or newer). Still to confirm on any other platform where T2b would be used; T2b stays default-off, TCP only. |
 | U3 | Whether the `networking.k8s.aws` policies (ApplicationNetworkPolicy / ClusterNetworkPolicy) are enforced when standard NetworkPolicy is not. Reported: their CRDs **are installed**; installed does not mean enforced. | Needs a cluster test; documented as unverified. |
 | U5 | What NodeClass `networkPolicy: DefaultAllow` means exactly in EKS Auto Mode. | DOCUMENTED-NEEDED: read the AWS docs; assert nothing until then. |
 | U6 | Behavior of Swarm, ECS/Fargate, Nomad, Podman and Easypanel (platform matrix cells marked DOCUMENTED/UNKNOWN). | A probe on each platform; only the maintainers who run them can supply it. T1 exists so operators there get the answer without per-platform code. |

@@ -134,7 +134,7 @@ PR-2 (T4) ─┼─> PR-3 (T1) ─> PR-4 (T2b, if approved) ─> PR-5 (T5, optio
 ### PR-4: T2b Offline steps (only if Q1 is approved)
 
 **T2.0: Cluster probe (precondition)**
-- Run the `t2-probes` probe as a pod on the target cluster with the chart's securityContext (see `t2-feasibility.md`, "How to validate"). If Landlock ABI < 4 there, stop: T2b would be `unavailable` on that cluster; decide whether to continue.
+- Run `cluster-probe-pod.yaml` (this folder) as a pod on the target cluster; it uses the chart's securityContext and prints the Landlock ABI version (see `t2-feasibility.md`, "Target cluster facts"). If Landlock ABI < 4 there, stop: T2b would be `unavailable` on that cluster; decide whether to continue.
 
 **T2.1: Helper and mode** — `cmd/zeep-builder` `sandbox-exec` entry (Linux build tag, stub for other OS like `dumpable_other.go`), `BUILDER_OFFLINE_STEPS` parsing, kernel probe + loopback self-test. **Done when** the Linux integration test shows `EACCES` and is skipped where unsupported.
 

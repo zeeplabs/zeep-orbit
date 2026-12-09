@@ -12,22 +12,24 @@ Can `typecheck`, `lint` and `build` run in a network namespace with no interface
 
 **An alternative that does not loosen anything works locally**: Landlock TCP restriction (kernel feature, no capability, syscalls allowed by the default seccomp profile). It is partial (TCP only) and kernel-dependent, and its availability on the EKS Auto Mode node kernel is **unverified**. It is proposed as T2b for a human decision (design C6).
 
-## Target cluster facts (supplied by the maintainer, read-only; not measured in this run)
+## Target cluster facts (measured by the maintainer on an EKS Auto Mode dev cluster)
 
-These come from the maintainer's session on an EKS Auto Mode dev cluster. No cluster names, node names, instance ids, regions or addresses are recorded here on purpose. I did not run `kubectl` or touch any cluster.
+Read-only `kubectl` queries plus one throwaway pod (`cluster-probe-pod.yaml` in this folder, run with the chart's container securityContext and deleted afterwards). No cluster names, node names, instance ids, regions or addresses are recorded here on purpose.
 
 | Item | Value | Status |
 | --- | --- | --- |
 | Node kernel | 6.18.62 (all nodes) | Reported. Above the Landlock TCP-rules minimum (6.7), so the version does not rule T2b out. |
 | Node OS image | Bottlerocket, EKS Auto `aws-k8s-1.36-standard`, releases 2026.11.18 and 2026.12.3 | Reported |
 | Container runtime / kubelet / arch | containerd 2.2.10 / v1.36.5 / amd64 | Reported |
-| Landlock enabled in that kernel's active LSM list | **UNKNOWN** | Needs a throwaway pod (procedure below); cannot be read without a pod or node access |
-| Default (`RuntimeDefault`) seccomp blocks `clone(CLONE_NEWUSER\|CLONE_NEWNET)` there | **UNKNOWN** | Needs a throwaway pod. Local Docker evidence (below) is not a substitute (U1) |
+| Landlock on those nodes | **VERIFIED: ABI version 7** (`landlock_create_ruleset(NULL, 0, VERSION)` from a pod with the chart's securityContext returned 7; network rules need ABI 4 or newer) | Measured. `/sys/kernel/security/lsm` is not readable inside the container, so the LSM list itself was not read; the syscall result makes it unnecessary |
+| `clone(CLONE_NEWUSER\|CLONE_NEWNET)` / `unshare` under the chart's securityContext | **VERIFIED: fails with `Operation not permitted`** | Measured. The pod also reports `Seccomp: 2`, `NoNewPrivs: 1`, `CapEff: 0` (the securityContext applied) |
+| `user.max_user_namespaces` on the nodes | **VERIFIED: 0** | Measured. User namespaces are disabled in the node kernel, so loosening seccomp would **not** make a network namespace possible there either |
+| Pod egress to a public address (`1.1.1.1:443`) with the builder's securityContext | **VERIFIED: reachable** | Measured: the cluster applies no network isolation to such a pod (consistent with the reported non-enforcement) |
 | `networking.k8s.aws` CRDs | Installed: `applicationnetworkpolicies`, `clusternetworkpolicies`, `clusterpolicyendpoints`, `policyendpoints` (plus `eks.amazonaws.com` CRDs such as `nodeclasses`, `cninodes`, `securitygrouppolicies`) | Reported. **Installed does not mean enforced**: enforcement of ApplicationNetworkPolicy/ClusterNetworkPolicy remains **UNVERIFIED** (U3) |
 | NodeClass `networkPolicy` / `networkPolicyEventLogs` | `DefaultAllow` / `Disabled` | Reported. What these values mean exactly in EKS Auto Mode: **DOCUMENTED-NEEDED** (check the AWS docs; do not assert an interpretation) |
 | NetworkPolicies / PolicyEndpoints at check time | 0 / 0; only `metrics-server` in `kube-system` (no kube-dns/CoreDNS or aws-node pods visible) | Reported; consistent with Auto Mode's managed add-ons |
 
-Consequence for T2b: a 6.18 kernel makes Landlock network rules possible **if** Landlock is in the active LSM list, which is not known. A 6.x kernel with a default Bottlerocket configuration may or may not list it. Run the probe before spending effort on T2b on this platform.
+Consequence for T2b: Landlock network rules (ABI 4 or newer) are available on these nodes (ABI 7), so T2b is viable there. An empty network namespace is not: `max_user_namespaces` is 0 and `unshare` is refused, independently of the seccomp profile. Landlock still covers TCP only (UDP and DNS stay open) and is defense in depth, not a replacement for network isolation or for the T1 self-test.
 
 ## Environment and method (local, not the cluster)
 
@@ -58,7 +60,7 @@ Consequence for T2b: a 6.18 kernel makes Landlock network rules possible **if** 
 
 Notes on the runs: `--tmpfs` is `noexec` by default in Docker, which made `node_modules/.bin/*` fail with "Permission denied" on the first attempt of test 10; re-run with `exec` on the tmpfs (the chart's `/work` is a PVC, not noexec, so this is a test artefact). The loopback self-test in the script errored because `bind_tcp` is also restricted (expected; `vite build` does not bind).
 
-Probe sources are in `t2-probes/` (single-file `package main` each, no module; build with `go build` in a temp module such as `golang:1.26-alpine`, `CGO_ENABLED=0`): `clone-landlock-version/` (tests 4-6, 8), `landlock-inherit/` (test 9), `llexec/` (helper + `run.sh` used for test 10). They are throwaway probes, not product code (the dot-prefixed `.specs` path is ignored by `go build ./...`): delete them once the decision is made.
+The local probes were throwaway Go programs and are not kept in the repo. To measure the same facts on a cluster, apply `cluster-probe-pod.yaml` (this folder): one namespace and one pod with the chart's container securityContext that prints the kernel, the seccomp / no-new-privs / capability state, `max_user_namespaces`, the Landlock ABI version, the result of `unshare(NEWUSER|NEWNET)` and one TCP connect to a public IP, then exits. Delete the namespace afterwards.
 
 ## What each approach needs
 
