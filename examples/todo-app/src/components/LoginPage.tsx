@@ -59,6 +59,8 @@ export function LoginPage({ config, onLogin }: LoginPageProps) {
   }
 
   const handleGoogleLogin = () => {
+    // Orbit only sends the token to URLs on the app's Google redirect
+    // allowlist: add this origin in Dashboard → app → Login → Google.
     window.location.href = `${config.baseURL}/${config.app}/auth/google/login?redirect=${encodeURIComponent(window.location.origin)}`
   }
 

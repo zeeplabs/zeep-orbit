@@ -16,6 +16,31 @@ The dashboard allows you to create and manage apps without writing YAML.
 
 The app is provisioned instantly: schema created in PostgreSQL, tables created, REST API available.
 
+## Google sign-in: allowed redirect URLs
+
+`GET /{app}/auth/google/login?redirect=<url>` sends the user's JWT to `<url>` (as `#token=...`) after they sign in. Orbit only does this for URLs listed in **Login → Google → Allowed redirect URLs**. Any other value is refused with `400 redirect URL not allowed`, before the user is sent to Google. An empty list refuses every `redirect`. Without `redirect`, the callback returns the token as JSON.
+
+The check runs again on the callback, so removing an entry also stops logins already in progress.
+
+One URL per line. Rules:
+
+- `https` for any host. `http` only for `127.0.0.1`, `[::1]` and `localhost`.
+- Scheme, host, port and path must match exactly. A query string in the `redirect` is allowed and kept; fragments are refused.
+- Two wildcards only:
+  - `*` as the port, on `127.0.0.1`, `[::1]` or `localhost` (desktop apps that listen on a random port, RFC 8252).
+  - `*` as the whole last path segment: matches exactly one segment of letters, digits, `-` and `_` (up to 128).
+- At most 20 entries.
+
+Examples:
+
+```
+https://app.example.com/auth/done
+http://localhost:5173
+http://127.0.0.1:*/cb/*
+```
+
+The last one accepts `http://127.0.0.1:53127/cb/Zx9_aB-3`, but not `http://localhost:53127/cb/x` (different host) or `http://127.0.0.1:53127/cb/` (empty segment).
+
 ## Editing an App
 
 - Click the app card (or press Enter on its name) to open the app details

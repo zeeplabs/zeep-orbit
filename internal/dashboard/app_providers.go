@@ -9,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
+	"github.com/zeeplabs/zeep-orbit/internal/redirectallow"
 )
 
 // AppProviderConfig is the per-provider config stored in an app's auth_providers JSONB.
@@ -54,7 +55,64 @@ func UpdateAppAuthProviders(ctx context.Context, pool *db.Pool, appID string, us
 	if err != nil {
 		return &ValidationError{msg: err.Error()}
 	}
+	merged, err = validateAuthProviders(merged)
+	if err != nil {
+		return err
+	}
 	return updateAppProvidersRaw(ctx, pool, appID, merged)
+}
+
+// validateAuthProviders checks the parts of an auth_providers payload that
+// need validation before they are stored, and returns the payload with
+// those parts normalized. Today that is google.redirect_allowlist: the
+// list of URLs GET /{app}/auth/google/login may deliver the app JWT to
+// (see internal/redirectallow). Each entry is parsed and stored in
+// normalized form (trimmed, scheme/host lowercased, duplicates removed);
+// one bad entry rejects the whole payload with a *ValidationError, which
+// callers turn into a 400 — its message only echoes the caller's own
+// input, so it is safe to return. Every other field passes through as-is.
+//
+// Run it on the final value about to be persisted (after
+// mergeAppAuthProviders on update paths), so a stored list is always one
+// this function accepted.
+func validateAuthProviders(raw json.RawMessage) (json.RawMessage, error) {
+	if len(raw) == 0 {
+		return raw, nil
+	}
+	var providers map[string]map[string]any
+	if err := json.Unmarshal(raw, &providers); err != nil {
+		return nil, &ValidationError{msg: "invalid auth_providers payload"}
+	}
+	google, ok := providers["google"]
+	if !ok {
+		return raw, nil
+	}
+	list, present := google["redirect_allowlist"]
+	if !present || list == nil {
+		return raw, nil
+	}
+	items, ok := list.([]any)
+	if !ok {
+		return nil, &ValidationError{msg: "redirect_allowlist must be an array of strings"}
+	}
+	entries := make([]string, 0, len(items))
+	for _, it := range items {
+		s, ok := it.(string)
+		if !ok {
+			return nil, &ValidationError{msg: "redirect_allowlist must be an array of strings"}
+		}
+		entries = append(entries, s)
+	}
+	_, normalized, err := redirectallow.ParsePatterns(entries)
+	if err != nil {
+		return nil, &ValidationError{msg: err.Error()}
+	}
+	google["redirect_allowlist"] = normalized
+	out, err := json.Marshal(providers)
+	if err != nil {
+		return nil, fmt.Errorf("dashboard: marshal auth providers: %w", err)
+	}
+	return out, nil
 }
 
 // UpdateAppAuthProvidersRaw updates auth_providers without access check (for use during app creation).
