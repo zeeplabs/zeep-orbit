@@ -1,0 +1,77 @@
+# Throwaway probe: what does a pod with the builder's securityContext see?
+# Creates ONE namespace and ONE pod, prints facts, nothing else. Delete the namespace afterwards.
+# It makes no changes outside the namespace and sends no data anywhere: the only network action is
+# a single TCP connect (3 s timeout) to a public IP, to see whether the pod can reach the internet.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: orbit-probe-tmp
+  labels:
+    purpose: throwaway-probe
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: probe
+  namespace: orbit-probe-tmp
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: probe
+      image: python:3.12-alpine
+      resources:
+        requests: {cpu: 20m, memory: 32Mi}
+        limits: {cpu: 200m, memory: 128Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: ["ALL"]
+      command: ["python3", "-c"]
+      args:
+        - |
+          import ctypes, os, socket
+
+          def show(path, keys=None):
+              try:
+                  for line in open(path):
+                      if keys is None or any(line.startswith(k) for k in keys):
+                          print("  " + line.rstrip())
+              except OSError as e:
+                  print(f"  {path}: {e.strerror}")
+
+          libc = ctypes.CDLL(None, use_errno=True)
+
+          print("kernel:", os.uname().release)
+          print("process (expect Seccomp 2, NoNewPrivs 1, CapEff 0):")
+          show("/proc/self/status", ["Seccomp:", "NoNewPrivs:", "CapEff:"])
+          print("max_user_namespaces:")
+          show("/proc/sys/user/max_user_namespaces")
+          print("active LSMs (may be unreadable in a container):")
+          show("/sys/kernel/security/lsm")
+
+          # Landlock ABI version: landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)
+          # (syscall 444 on x86_64). >= 4 means TCP rules (connect/bind) are available.
+          r = libc.syscall(444, None, 0, 1)
+          err = ctypes.get_errno()
+          print("landlock_abi:", r if r >= 0 else f"unavailable ({os.strerror(err)})")
+
+          # Can the builder's securityContext create a user+network namespace?
+          CLONE_NEWUSER, CLONE_NEWNET = 0x10000000, 0x40000000
+          r = libc.unshare(CLONE_NEWUSER | CLONE_NEWNET)
+          err = ctypes.get_errno()
+          print("unshare(NEWUSER|NEWNET):", "ok" if r == 0 else f"failed ({os.strerror(err)})")
+
+          # Is the pod's network isolated at all? One TCP connect to a public IP, then exit.
+          try:
+              socket.create_connection(("1.1.1.1", 443), timeout=3).close()
+              print("egress 1.1.1.1:443: REACHABLE")
+          except OSError as e:
+              print(f"egress 1.1.1.1:443: not reachable ({e})")
