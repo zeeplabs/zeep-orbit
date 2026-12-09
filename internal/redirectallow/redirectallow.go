@@ -416,5 +416,17 @@ func RedactedTarget(redirect string) string {
 	if err != nil || u.Scheme == "" {
 		return "<unparseable>"
 	}
-	return strings.ToLower(u.Scheme) + "://" + strings.ToLower(u.Host)
+	// Lowercase ASCII only: strings.ToLower would fold a non-ASCII "İ" to
+	// "i" and log a lookalike of an allowed host instead of what was sent.
+	return asciiLower(u.Scheme) + "://" + asciiLower(u.Host)
+}
+
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if 'A' <= c && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }

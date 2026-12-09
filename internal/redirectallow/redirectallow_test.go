@@ -283,6 +283,9 @@ func TestRedactedTarget(t *testing.T) {
 	if got := RedactedTarget("https://Evil.Example:8443/secret/nonce?x=1"); got != "https://evil.example:8443" {
 		t.Fatalf("RedactedTarget = %q", got)
 	}
+	if got := RedactedTarget("http://127.0.0.İ:5000/cb/x"); got != "http://127.0.0.İ:5000" {
+		t.Fatalf("RedactedTarget(non-ASCII) = %q, must not fold to an ASCII lookalike", got)
+	}
 	if got := RedactedTarget("not a url"); got != "<unparseable>" {
 		t.Fatalf("RedactedTarget(garbage) = %q", got)
 	}

@@ -53,3 +53,21 @@ Local server (`zeep serve`, own DB), app `manualapp` with Google configured with
 | Low | An invalid stored entry (e.g. pre-configured via API) blocks later Google saves with 400. | Documented in the CHANGELOG migration note. |
 | Low | `orbit-usage` skill reference not updated. | Kept out on purpose (vendored skill); update upstream. |
 | Nit | Log has no level; one line per rejected request. Merge reads `current` before `UpdateApp`. e2e selects Google switch by index (switches have no accessible name). | Not changed. |
+
+## Real Google sign-in (2026-12-09)
+
+Local `zeep serve` built from `2749bf6`, own Postgres, app `redirtest`, Google OAuth test client (consent screen in Testing), allowlist `http://127.0.0.1:*/cb/*`, `allowed_domains: [starbem.app]`. A loopback listener on a random port and per-login nonce stood in for the desktop client (RFC 8252); the page read `location.hash` and posted it back to the listener.
+
+| # | Case | Result |
+| --- | --- | --- |
+| 1 | Login with loopback redirect | JWT delivered to `127.0.0.1:<port>/cb/<nonce>`; claims `role=member`, correct email |
+| 2 | Repeat with new port and nonce | JWT delivered; `GET /{app}/auth/me` = 200 |
+| 3 | Login started while allowed, allowlist cleared before the Google callback | Callback `400 redirect URL not allowed` in 8 ms (no code exchange; exchanges took ~330 ms), nothing reached the listener, `last_sign_in_at` unchanged |
+| 4 | `allowed_domains` set to another domain | Listener received `#error=Email domain not allowed`, no token |
+| neg | `.invalid`, `localhost` not listed, empty nonce, `@` userinfo, non-ASCII host | `400` at login, no redirect to Google |
+| log | Rejections | Scheme and host only, e.g. `http://127.0.0.1:57299` |
+
+Found during this run:
+
+- **Pre-existing, not part of this fix:** `GET /{app}/auth/me` answers 404 for apps with only Google enabled. `Me` goes through `appWithEmail` (`internal/auth/handler.go`), which requires the email provider. Google-only apps (e.g. a desktop client) cannot read the current user. Case 2 enabled email on the test app to validate the token. Track separately (related to #80).
+- **Fixed:** `RedactedTarget` lowercased the host with `strings.ToLower`, so a rejected `127.0.0.İ` was logged as the lookalike `127.0.0.i`. It now lowercases ASCII only.
