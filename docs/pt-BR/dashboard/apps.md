@@ -25,6 +25,7 @@ A verificação roda de novo no callback, então remover uma entrada também int
 Uma URL por linha. Regras:
 
 - `https` para qualquer host. `http` só para `127.0.0.1`, `[::1]` e `localhost`.
+- O host precisa ser ASCII: domínios internacionalizados vão em punycode (`xn--...`).
 - Esquema, host, porta e path precisam bater exatamente. Query string no `redirect` é aceita e mantida; fragmento é recusado.
 - Só dois curingas:
   - `*` como porta, em `127.0.0.1`, `[::1]` ou `localhost` (apps desktop que escutam em porta aleatória, RFC 8252).

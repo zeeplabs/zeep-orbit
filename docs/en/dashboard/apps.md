@@ -25,6 +25,7 @@ The check runs again on the callback, so removing an entry also stops logins alr
 One URL per line. Rules:
 
 - `https` for any host. `http` only for `127.0.0.1`, `[::1]` and `localhost`.
+- Hosts must be ASCII: write internationalized domains in punycode (`xn--...`).
 - Scheme, host, port and path must match exactly. A query string in the `redirect` is allowed and kept; fragments are refused.
 - Two wildcards only:
   - `*` as the port, on `127.0.0.1`, `[::1]` or `localhost` (desktop apps that listen on a random port, RFC 8252).

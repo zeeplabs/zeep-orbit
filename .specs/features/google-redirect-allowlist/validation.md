@@ -43,3 +43,13 @@ Local server (`zeep serve`, own DB), app `manualapp` with Google configured with
 - UI loads `redirect_allowlist` even while Google is disabled (other Google fields are only loaded when enabled), so saving the Login tab with Google off does not wipe the stored list. `allowed_domains` keeps its existing behavior (out of scope).
 - `.agents/skills/orbit-usage/references/rest-api.md` not edited: it is a vendored third-party skill with an upstream hash in `skills-lock.json` (AGENTS.md §9). Update upstream in `zeeplabs/zeep-orbit-agent-skills` instead.
 - Also fixed (found during T3): `PUT /dashboard/api/apps/{id}` wrote `auth_email_enabled` before validating `auth_providers`, so a rejected payload half-applied. Merge + validation now run before any write. In CHANGELOG under Fixed.
+
+## Independent review (2026-12-09)
+
+| Severity | Finding | Action |
+| --- | --- | --- |
+| High | Non-ASCII hosts accepted: Go `strings.ToLower` folds `İ` (U+0130) to ASCII `i`, so `https://fİxed.example.com` matched `https://fixed.example.com` while browsers resolve it to a different (punycode) domain. Same for saved entries. | Fixed: hosts must be ASCII in `ParsePattern` and `Match`; tests added and confirmed to fail without the fix. |
+| Medium | CHANGELOG told admins to fill a dashboard field that only exists after the upgrade. | Rewritten: pre-configure via `PUT .../auth/providers` before upgrading, or accept a short window. |
+| Low | An invalid stored entry (e.g. pre-configured via API) blocks later Google saves with 400. | Documented in the CHANGELOG migration note. |
+| Low | `orbit-usage` skill reference not updated. | Kept out on purpose (vendored skill); update upstream. |
+| Nit | Log has no level; one line per rejected request. Merge reads `current` before `UpdateApp`. e2e selects Google switch by index (switches have no accessible name). | Not changed. |

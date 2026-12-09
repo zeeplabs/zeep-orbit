@@ -79,6 +79,21 @@ func invalid(entry, reason string) error {
 	return fmt.Errorf("%w %q: %s", ErrInvalidPattern, entry, reason)
 }
 
+// isASCII reports whether s has only ASCII bytes. Hosts must be ASCII:
+// Go's strings.ToLower folds some non-ASCII letters to ASCII ("İ" U+0130
+// becomes "i"), while browsers map the same host through UTS46 to a
+// different (punycode) domain. Comparing a lowercased non-ASCII host
+// would therefore accept a URL that the browser resolves elsewhere.
+// Internationalized hosts must be written in punycode (xn--...).
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 0x80 {
+			return false
+		}
+	}
+	return true
+}
+
 // hasUnsafeChars reports control characters, whitespace or a backslash.
 func hasUnsafeChars(s string) bool {
 	for _, r := range s {
@@ -179,6 +194,9 @@ func ParsePattern(entry string) (Pattern, error) {
 	}
 
 	scheme := strings.ToLower(u.Scheme)
+	if !isASCII(authority) {
+		return Pattern{}, invalid(raw, "host must be ASCII; write internationalized domains in punycode (xn--...)")
+	}
 	host := strings.ToLower(u.Hostname())
 	if host == "" {
 		return Pattern{}, invalid(raw, "host is required")
@@ -332,7 +350,7 @@ func Match(patterns []Pattern, redirect string) bool {
 	if i := strings.IndexAny(authority, "/?"); i >= 0 {
 		authority = authority[:i]
 	}
-	if strings.Contains(authority, "%") {
+	if strings.Contains(authority, "%") || !isASCII(authority) {
 		return false
 	}
 	scheme := strings.ToLower(u.Scheme)

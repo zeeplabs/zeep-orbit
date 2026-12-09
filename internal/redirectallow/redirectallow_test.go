@@ -78,6 +78,8 @@ func TestParsePattern_Invalid(t *testing.T) {
 		"https://app.example.com:/cb",
 		"https:///cb",
 		"https://app.example.com/c\nb",
+		"https://exİmple.com/cb",    // U+0130 lowercases to ASCII "i" in Go
+		"https://bücher.example/cb", // IDN must be punycode
 		"https://app.example.com/cb\x00",
 		"https://app.example.com/" + strings.Repeat("a", MaxLength),
 	}
@@ -177,6 +179,12 @@ func TestMatch(t *testing.T) {
 		{"https:app.example.com/auth/done", false},
 		{"javascript:alert(1)//https://app.example.com/auth/done", false},
 		{"data:text/html,<script>alert(1)</script>", false},
+
+		// non-ASCII hosts: Go folds U+0130 to "i", browsers (UTS46) do not
+		{"https://fİxed.example.com:8443/cb", false}, // folds to fixed.example.com
+		{"https://FİXED.EXAMPLE.COM:8443/cb", false},
+		{"https://fixed.example.com:8443/cb", true},
+		{"https://ápp.example.com/auth/done", false},
 
 		// userinfo / separators
 		{"https://app.example.com@evil.example/auth/done", false},
