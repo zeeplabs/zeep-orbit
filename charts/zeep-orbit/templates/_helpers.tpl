@@ -88,3 +88,16 @@ app.kubernetes.io/name: {{ printf "%s-registry-proxy" (include "zeep-orbit.name"
 app.kubernetes.io/instance: {{ .Release.Name }}
 app.kubernetes.io/component: registry-proxy
 {{- end }}
+
+{{/*
+Validates one entry of builder.networkPolicy.dns.cidrs and prints it. A
+malformed entry fails the render; the check catches typos, it does not validate
+every prefix length. Call with the entry as the context.
+*/}}
+{{- define "zeep-orbit.networkPolicy.dnsCidr" -}}
+{{- $c := toString . -}}
+{{- if not (regexMatch "^([0-9]{1,3}(\\.[0-9]{1,3}){3}|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)/[0-9]{1,3}$" $c) -}}
+{{- fail (printf "builder.networkPolicy.dns.cidrs: %q is not a CIDR (expected e.g. 172.20.0.10/32)" $c) -}}
+{{- end -}}
+{{- $c -}}
+{{- end }}
