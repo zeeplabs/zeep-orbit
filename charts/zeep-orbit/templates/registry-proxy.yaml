@@ -49,6 +49,21 @@ spec:
         runAsGroup: 10001
         seccompProfile:
           type: RuntimeDefault
+      {{- with .Values.builder.registryProxy.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.builder.registryProxy.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.builder.registryProxy.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.builder.registryProxy.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: registry-proxy
           image: {{ include "zeep-orbit.registryProxy.image" . }}

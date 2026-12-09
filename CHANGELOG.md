@@ -23,6 +23,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 - **`GET /{app}/auth/me` (and the `PATCH`/`PUT` responses) now include `role`** (closes #80). It is read from the user's row, not from the token, so a promotion or demotion made in the dashboard shows up right away instead of at the next sign-in. Clients no longer need to decode the JWT or keep their own copy of the role. Additive: existing clients are unaffected. The generated API docs list it in the user schema.
 - **Dashboard: "Allowed redirect URLs" field** on the app Login tab (Google), with a warning when the list is empty. The list is also returned by `orbit_list_app_auth_providers` and documented in the generated API docs.
+- **Helm: `nodeSelector`, `tolerations`, `affinity` and `priorityClassName` for the builder and the registry proxy** (`builder.*` and `builder.registryProxy.*`, Kubernetes only), so they can run on dedicated nodes, for example a pool with its own security group. A security group on the node pool is the one isolation control here that does not depend on the CNI enforcing NetworkPolicy. All four are empty by default and the rendered manifests are unchanged (byte-identical `helm template`, builder on and off). The builder PVC is `ReadWriteOnce` and usually zonal: a pool that does not cover the volume's zone leaves the builder `Pending` (documented in `values.yaml` and the AI Frontend Builder docs).
 
 ### Fixed
 
