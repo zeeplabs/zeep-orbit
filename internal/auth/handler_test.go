@@ -105,6 +105,7 @@ func buildAuthRouter() http.Handler {
 		r.With(authJWTMiddleware()).Post("/logout", testH.Logout)
 		r.With(authJWTMiddleware()).Get("/me", testH.Me)
 		r.With(authJWTMiddleware()).Patch("/me", testH.UpdateMe)
+		r.With(authJWTMiddleware()).Put("/me", testH.UpdateMe)
 	})
 	return r
 }
