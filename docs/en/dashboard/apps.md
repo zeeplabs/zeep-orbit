@@ -20,12 +20,12 @@ The app is provisioned instantly: schema created in PostgreSQL, tables created, 
 
 `GET /{app}/auth/google/login?redirect=<url>` sends the user's JWT to `<url>` (as `#token=...`) after they sign in. Orbit only does this for URLs listed in **Login → Google → Allowed redirect URLs**. Any other value is refused with `400 redirect URL not allowed`, before the user is sent to Google. An empty list refuses every `redirect`. Without `redirect`, the callback returns the token as JSON.
 
-The check runs again on the callback, so removing an entry also stops logins already in progress.
+The check runs again on the callback, so removing an entry also stops logins already in progress (with several replicas, once each has reloaded the app config, within a few seconds).
 
 One URL per line. Rules:
 
 - `https` for any host. `http` only for `127.0.0.1`, `[::1]` and `localhost`.
-- Hosts must be ASCII: write internationalized domains in punycode (`xn--...`).
+- Hosts must be ASCII: write internationalized domains in punycode (`xn--...`). IP addresses must be canonical: `127.0.0.1` (not `127.1`, `0x7f.1` or `2130706433`) and `[::1]`.
 - Scheme, host, port and path must match exactly. A query string in the `redirect` is allowed and kept; fragments are refused.
 - Two wildcards only:
   - `*` as the port, on `127.0.0.1`, `[::1]` or `localhost` (desktop apps that listen on a random port, RFC 8252).
