@@ -121,8 +121,19 @@ Valores relevantes (veja `charts/zeep-orbit/values.yaml` para a lista completa):
 | `builder.resources.limits.memory` | `4Gi` | Veja [Dimensionamento](#sizing). |
 | `builder.resources.limits.cpu` | `2` | |
 | `builder.persistence.size` | `10Gi` | |
+| `builder.networkPolicy.dns.cidrs` | `[]` | Somente Kubernetes. Destinos de DNS extras (CIDRs) adicionados às **duas** políticas, builder e registry proxy, ao lado do par padrão (pods `k8s-app=kube-dns` em `kube-system`). Vazio mantém o render inalterado. Necessário no EKS Auto Mode, que não tem pods `kube-dns`: leia o resolvedor com `cat /etc/resolv.conf` em qualquer pod (linha `nameserver`, por exemplo `172.20.0.10`) e defina `["172.20.0.10/32"]`. Uma entrada malformada falha o render. **UNVERIFIED:** se um `ipBlock` que casa com o ClusterIP de um Service (geralmente o caso do resolvedor) tem efeito depende de o CNI avaliar a política antes ou depois da tradução do Service; não foi testado em um CNI que aplique políticas, então verifique no seu. Não faz nada em um cluster que não aplica NetworkPolicy. |
 | `builder.registryProxy.upstreams` | `https://registry.npmjs.org` | Vira `REGISTRY_PROXY_UPSTREAMS`. |
 | `builder.registryProxy.tokenDefault`, `tokenCompany` | vazio | Guardados em um Secret próprio (`<fullname>-registry-proxy`, renderizado somente quando um token está definido) e expostos apenas ao proxy como `REGISTRY_PROXY_TOKEN_DEFAULT` e `REGISTRY_PROXY_TOKEN_COMPANY`. Não estão no Secret principal do chart, que os Pods do Orbit carregam inteiro com `envFrom`. |
+| `builder.nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | `{}`, `[]`, `{}`, vazio | Somente Kubernetes. Agendamento do pod do builder. Vazio não renderiza nada, então os manifests padrão não mudam. |
+| `builder.registryProxy.nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | igual | Os mesmos quatro valores para o registry proxy. |
+
+**Nós dedicados.** Colocar o builder e o registry proxy em nós dedicados com security group próprio é o único controle desta lista que não depende de o CNI aplicar NetworkPolicy: um security group no pool de nós que bloqueie a porta do seu banco e as portas internas vale para todo pod desses nós, seja qual for o comportamento do CNI. Aplique um taint no pool e adicione um `tolerations` correspondente para que outras cargas fiquem fora dele. É um controle grosseiro (o pod inteiro, e o builder e o proxy têm necessidades diferentes: o proxy precisa de egress para a internet, o builder não pode ter), então dê aos dois pools ou security groups próprios. No EKS Auto Mode isso significa um NodeClass com seletor de security group próprio mais um NodePool com taint; consulte a documentação da AWS para os campos exatos. Isso não substitui as verificações de isolamento do próprio builder: teste de dentro do builder que ele não alcança o seu banco nem a internet.
+
+**Atenção: o volume do builder é zonal.** O PVC do builder é `ReadWriteOnce` e, na maioria das nuvens, preso a uma única zona. Se `nodeSelector` ou `affinity` restringir o pod a nós que não cobrem essa zona, o pod do builder fica `Pending`. Restrinja-o à zona do volume (ou crie o volume onde o pool está, antes da primeira instalação). O Deployment usa `Recreate`, então a perda de um nó interrompe os builds em execução até o pod ser reagendado.
+
+`priorityClassName` é opcional e não tem padrão: uma prioridade alta pode despejar outros pods, uma baixa pode deixar o builder sem recursos.
+
+O Component do Kustomize não tem valores: adicione os mesmos campos aos Deployments do builder e do proxy com um patch no seu overlay.
 
 ### Kustomize {#kustomize}
 
@@ -150,6 +161,8 @@ kubectl create secret generic zeep-orbit-builder-secret \
 ```
 
 Os manifestos referenciam `ghcr.io/zeeplabs/zeep-orbit-builder:latest` e `ghcr.io/zeeplabs/zeep-orbit-registry-proxy:latest`. Fixe as tags no seu overlay.
+
+O Component não tem valores: para permitir um resolvedor de cluster que não é um pod `kube-dns` (EKS Auto Mode), aplique um patch nas duas NetworkPolicies no seu overlay com um par `ipBlock` extra na porta 53. `k8s/builder/networkpolicy.yaml` traz um exemplo comentado. Vale a mesma ressalva do ClusterIP do valor do Helm (UNVERIFIED).
 
 ### Imagens {#images}
 
