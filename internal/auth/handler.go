@@ -277,7 +277,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 
 // Logout handles POST /{app}/auth/logout (requires JWT via AuthJWTMiddleware)
 func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
-	app, ok := h.appWithEmail(w, r)
+	app, ok := h.appWithEndUsers(w, r)
 	if !ok {
 		return
 	}
@@ -302,7 +302,7 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 
 // Me handles GET /{app}/auth/me (requires JWT via AuthJWTMiddleware)
 func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
-	app, ok := h.appWithEmail(w, r)
+	app, ok := h.appWithEndUsers(w, r)
 	if !ok {
 		return
 	}
@@ -345,7 +345,7 @@ func (h *Handler) Me(w http.ResponseWriter, r *http.Request) {
 
 // UpdateMe handles PATCH /{app}/auth/me (requires JWT via AuthJWTMiddleware)
 func (h *Handler) UpdateMe(w http.ResponseWriter, r *http.Request) {
-	app, ok := h.appWithEmail(w, r)
+	app, ok := h.appWithEndUsers(w, r)
 	if !ok {
 		return
 	}
@@ -484,6 +484,33 @@ func (h *Handler) appWithEmail(w http.ResponseWriter, r *http.Request) (*registr
 		return nil, false
 	}
 	return app, true
+}
+
+// appWithEndUsers retrieves the app for endpoints that act on a signed-in
+// end user (/auth/me, /auth/logout). End users exist when email/password
+// or Google sign-in is enabled; both write to the same _auth_users table
+// (EnsureAuthTables provisions it for any enabled provider), so these
+// endpoints must not be limited to email apps — a Google-only app would
+// otherwise get 404 for its own signed-in users.
+func (h *Handler) appWithEndUsers(w http.ResponseWriter, r *http.Request) (*registry.App, bool) {
+	appName := chi.URLParam(r, "app")
+	app, ok := h.reg.Get(appName)
+	if !ok || !(app.Config.Auth.Providers.Email || googleEnabled(app)) {
+		writeError(w, http.StatusNotFound, "not found")
+		return nil, false
+	}
+	return app, true
+}
+
+// googleEnabled reports whether the app has the Google provider switched
+// on in its auth_providers config.
+func googleEnabled(app *registry.App) bool {
+	cfg, ok := app.AuthProviders["google"].(map[string]any)
+	if !ok {
+		return false
+	}
+	enabled, _ := cfg["enabled"].(bool)
+	return enabled
 }
 
 // appWithoutEmail retrieves the app and asserts email provider is disabled.

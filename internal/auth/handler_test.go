@@ -125,7 +125,7 @@ func authJWTMiddleware() func(http.Handler) http.Handler {
 				return
 			}
 			raw := strings.TrimPrefix(header, "Bearer ")
-			claims, err := ParseJWT([]byte(app.Config.Auth.JWTSecret), raw)
+			claims, err := ParseUserJWT([]byte(app.Config.Auth.JWTSecret), raw)
 			if err != nil {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
 				return

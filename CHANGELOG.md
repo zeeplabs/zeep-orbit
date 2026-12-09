@@ -25,6 +25,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- **`/{app}/auth/me` (GET, PATCH) and `/{app}/auth/logout` work for apps with only Google sign-in.** They answered `404 not found` unless email/password sign-in was enabled, so a Google-only app (for example a desktop client) could not read or update its signed-in user. They now accept any app with email or Google sign-in enabled; register, login and refresh stay email-only. These routes now also refuse dashboard-issued app tokens with `401` (app tokens identify the app, not a user, and exist precisely on apps without email sign-in). The generated API docs list `/me` and `/logout` for Google-only apps. Changes in `internal/auth/handler.go`, `internal/auth/jwt.go` (`ParseUserJWT`), `internal/server/middleware.go`, `internal/docs/generator.go`.
 - **Saving an app with an invalid `auth_providers` payload no longer half-applies the update.** `PUT /dashboard/api/apps/{id}` wrote `auth_email_enabled` before merging the providers, so a 400 on the providers still changed the email toggle. The providers are now merged and validated before any write.
 
 ## [1.12.0] — 2026-12-07
