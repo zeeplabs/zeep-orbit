@@ -198,7 +198,25 @@ builder:
       # evaluation order (before or after Service translation). It was not
       # tested on an enforcing CNI; check it on yours.
       cidrs: []
+  # Scheduling of the builder pod. Empty = unchanged (default scheduler).
+  # Dedicated nodes with their own security group are the one isolation
+  # control here that does not depend on the CNI enforcing NetworkPolicy: pin
+  # the builder and the registry proxy to a node pool whose security group
+  # blocks your database and internal ports, and taint the pool so other pods
+  # stay off it. Mind the builder volume: the PVC is ReadWriteOnce and, on
+  # most clouds, bound to one zone. A node pool that does not cover the
+  # volume's zone leaves the builder pod Pending. Use the zone of the volume
+  # (or the pool's zones) in nodeSelector/affinity.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""         # optional; a high value can evict other pods
   registryProxy:
+    # Same four scheduling values for the registry proxy (empty = unchanged).
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    priorityClassName: ""
     image:
       repository: ghcr.io/zeeplabs/zeep-orbit-registry-proxy
       tag: ""
