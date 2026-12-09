@@ -121,6 +121,7 @@ Valores relevantes (veja `charts/zeep-orbit/values.yaml` para a lista completa):
 | `builder.resources.limits.memory` | `4Gi` | Veja [Dimensionamento](#sizing). |
 | `builder.resources.limits.cpu` | `2` | |
 | `builder.persistence.size` | `10Gi` | |
+| `builder.networkPolicy.dns.cidrs` | `[]` | Somente Kubernetes. Destinos de DNS extras (CIDRs) adicionados às **duas** políticas, builder e registry proxy, ao lado do par padrão (pods `k8s-app=kube-dns` em `kube-system`). Vazio mantém o render inalterado. Necessário no EKS Auto Mode, que não tem pods `kube-dns`: leia o resolvedor com `cat /etc/resolv.conf` em qualquer pod (linha `nameserver`, por exemplo `172.20.0.10`) e defina `["172.20.0.10/32"]`. Uma entrada malformada falha o render. **UNVERIFIED:** se um `ipBlock` que casa com o ClusterIP de um Service (geralmente o caso do resolvedor) tem efeito depende de o CNI avaliar a política antes ou depois da tradução do Service; não foi testado em um CNI que aplique políticas, então verifique no seu. Não faz nada em um cluster que não aplica NetworkPolicy. |
 | `builder.registryProxy.upstreams` | `https://registry.npmjs.org` | Vira `REGISTRY_PROXY_UPSTREAMS`. |
 | `builder.registryProxy.tokenDefault`, `tokenCompany` | vazio | Guardados em um Secret próprio (`<fullname>-registry-proxy`, renderizado somente quando um token está definido) e expostos apenas ao proxy como `REGISTRY_PROXY_TOKEN_DEFAULT` e `REGISTRY_PROXY_TOKEN_COMPANY`. Não estão no Secret principal do chart, que os Pods do Orbit carregam inteiro com `envFrom`. |
 
@@ -150,6 +151,8 @@ kubectl create secret generic zeep-orbit-builder-secret \
 ```
 
 Os manifestos referenciam `ghcr.io/zeeplabs/zeep-orbit-builder:latest` e `ghcr.io/zeeplabs/zeep-orbit-registry-proxy:latest`. Fixe as tags no seu overlay.
+
+O Component não tem valores: para permitir um resolvedor de cluster que não é um pod `kube-dns` (EKS Auto Mode), aplique um patch nas duas NetworkPolicies no seu overlay com um par `ipBlock` extra na porta 53. `k8s/builder/networkpolicy.yaml` traz um exemplo comentado. Vale a mesma ressalva do ClusterIP do valor do Helm (UNVERIFIED).
 
 ### Imagens {#images}
 

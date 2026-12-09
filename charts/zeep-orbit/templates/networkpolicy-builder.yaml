@@ -34,6 +34,7 @@ spec:
     # DNS only, to the cluster resolver (needed to resolve the proxy Service).
     # Residual risk: recursive lookups can carry data out; see "DNS is an
     # exfiltration channel" in docs/en/ai-frontend-builder.md.
+    {{- /* builder.networkPolicy.dns.cidrs adds ipBlock peers (EKS Auto Mode). */}}
     - to:
         - namespaceSelector:
             matchLabels:
@@ -41,6 +42,10 @@ spec:
           podSelector:
             matchLabels:
               k8s-app: kube-dns
+        {{- range ((.Values.builder.networkPolicy).dns).cidrs }}
+        - ipBlock:
+            cidr: {{ include "zeep-orbit.networkPolicy.dnsCidr" . | quote }}
+        {{- end }}
       ports:
         - port: 53
           protocol: UDP
@@ -86,6 +91,7 @@ spec:
           protocol: TCP
         - port: 80
           protocol: TCP
+    {{- /* Same extra DNS peers as the builder policy above. */}}
     - to:
         - namespaceSelector:
             matchLabels:
@@ -93,6 +99,10 @@ spec:
           podSelector:
             matchLabels:
               k8s-app: kube-dns
+        {{- range ((.Values.builder.networkPolicy).dns).cidrs }}
+        - ipBlock:
+            cidr: {{ include "zeep-orbit.networkPolicy.dnsCidr" . | quote }}
+        {{- end }}
       ports:
         - port: 53
           protocol: UDP
