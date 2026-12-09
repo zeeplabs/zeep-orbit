@@ -26,6 +26,10 @@ npm run dev
 
 Open the URL shown by Vite (default `http://localhost:5173`).
 
+### Google sign-in
+
+The **Sign in with Google** button sends the app's origin as `redirect`. Orbit only delivers the token to URLs on the app's allowlist, so add the origin Vite prints (e.g. `http://localhost:5173`) in Dashboard → your app → **Login** → Google → **Allowed redirect URLs**. Without it, Google sign-in answers `400 redirect URL not allowed`.
+
 ### Steps in the app
 
 1. Enter your Orbit **Base URL** (e.g. `http://localhost:8080`) and **App Name**

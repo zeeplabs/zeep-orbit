@@ -20,6 +20,7 @@ import {
 import { EditWithAIDrawer } from "@/components/patterns/EditWithAIDrawer";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { Button } from "@/components/ui/button";
@@ -56,6 +57,7 @@ import {
   type StatusTone,
 } from "@/components/patterns";
 import { formatDate } from "@/lib/format";
+import { Notice } from "./settings/builderSettingsParts";
 import { useFormDirtyGuard } from "@/lib/useUnsavedChangesGuard";
 
 const TABS = ["database", "auth", "users", "storage", "api", "webhooks", "tokens", "members", "observability"] as const;
@@ -298,6 +300,12 @@ function DatabaseTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data
   );
 }
 
+// One URL per line; blank lines and surrounding spaces are dropped. The server validates
+// and normalizes each entry (scheme/host lowercased, duplicates removed).
+function parseRedirectAllowlist(value: string): string[] {
+  return value.split("\n").map((line) => line.trim()).filter(Boolean);
+}
+
 function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]> }) {
   const { t } = useTranslation();
   const updateApp = useUpdateApp();
@@ -307,6 +315,7 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
   const [googleClientSecret, setGoogleClientSecret] = useState("");
   const [googleRedirectUrl, setGoogleRedirectUrl] = useState("");
   const [googleAllowedDomains, setGoogleAllowedDomains] = useState("");
+  const [googleRedirectAllowlist, setGoogleRedirectAllowlist] = useState("");
   const [showGoogleSecret, setShowGoogleSecret] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
@@ -319,6 +328,7 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
     clientSecret: googleClientSecret,
     redirectUrl: googleRedirectUrl,
     allowedDomains: googleAllowedDomains,
+    redirectAllowlist: googleRedirectAllowlist,
   };
   const { markSaved } = useFormDirtyGuard(
     {
@@ -328,6 +338,9 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
       clientSecret: "",
       redirectUrl: googleSaved?.enabled ? googleSaved.redirect_url || "" : "",
       allowedDomains: googleSaved?.enabled ? (googleSaved.allowed_domains || []).join(", ") : "",
+      // Loaded even while Google is off (unlike the fields above), so saving with the
+      // provider disabled sends the stored list back instead of wiping it.
+      redirectAllowlist: (googleSaved?.redirect_allowlist || []).join("\n"),
     },
     loginValues,
   );
@@ -335,6 +348,7 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
   useEffect(() => {
     setAuthEmail(app.auth_email_enabled);
     const providers = (app as any).auth_providers;
+    setGoogleRedirectAllowlist((providers?.google?.redirect_allowlist || []).join("\n"));
     if (providers?.google?.enabled) {
       setGoogleEnabled(true);
       setGoogleClientId(providers.google.client_id || "");
@@ -356,6 +370,9 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
     // (never conditionally omitted) so both can be changed to their
     // "off"/"empty" state, not just their "on"/"populated" one.
     const domains = googleAllowedDomains.split(",").map((d) => d.trim()).filter(Boolean);
+    // Same rule for redirect_allowlist: always sent, so clearing the textarea really
+    // empties the stored list (omitting the key would keep it).
+    const redirectAllowlist = parseRedirectAllowlist(googleRedirectAllowlist);
     payload.auth_providers = {
       google: {
         enabled: googleEnabled,
@@ -363,6 +380,7 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
         client_secret: googleClientSecret,
         redirect_url: googleRedirectUrl || `/${app.name}/auth/google/callback`,
         allowed_domains: domains,
+        redirect_allowlist: redirectAllowlist,
       },
     };
     try {
@@ -373,9 +391,14 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
       setGoogleClientSecret("");
       markSaved({ ...loginValues, clientSecret: "" });
     } catch (err) {
-      setError(err instanceof Error ? err.message : t("common.errorSaving"));
+      const message = err instanceof Error ? err.message : t("common.errorSaving");
+      setError(message);
+      // useUpdateApp has no onError of its own, so the toast lives here.
+      toast.error(message);
     }
   }
+
+  const redirectAllowlistEmpty = parseRedirectAllowlist(googleRedirectAllowlist).length === 0;
 
   const activePill = (on: boolean): { label: string; tone: StatusTone } => ({
     label: on ? t("appDetails.providerActive") : t("appDetails.providerInactive"),
@@ -457,6 +480,25 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
                 placeholder="zeeplabs.com, zeepfy.com"
               />
               <p className="text-[12px] text-[var(--text-tertiary)]">{t("appForm.googleDomainsHint")}</p>
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="google-redirect-allowlist">{t("settings.redirectAllowlist")}</Label>
+              <Textarea
+                id="google-redirect-allowlist"
+                value={googleRedirectAllowlist}
+                onChange={(e) => setGoogleRedirectAllowlist(e.target.value)}
+                placeholder={t("settings.redirectAllowlistPlaceholder")}
+                rows={4}
+                spellCheck={false}
+                autoCapitalize="off"
+                autoCorrect="off"
+                aria-describedby="google-redirect-allowlist-help"
+                className="font-mono text-[12.5px]"
+              />
+              <p id="google-redirect-allowlist-help" className="text-[12px] text-[var(--text-tertiary)]">
+                {t("settings.redirectAllowlistHelp")}
+              </p>
+              {redirectAllowlistEmpty && <Notice tone="warning">{t("settings.redirectAllowlistEmptyWarning")}</Notice>}
             </div>
           </div>
         )}

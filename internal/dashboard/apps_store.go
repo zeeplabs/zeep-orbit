@@ -132,11 +132,15 @@ func redactAuthProviderSecrets(raw json.RawMessage) json.RawMessage {
 // AppProviderConfig (app_providers.go) already treat as the provider's
 // non-secret shape.
 var appProviderDisplayFields = map[string]bool{
-	"enabled":           true,
-	"client_id":         true,
-	"redirect_url":      true,
-	"allowed_domains":   true,
-	"client_secret_set": true, // so re-redacting an already-redacted config (double redaction is idempotent elsewhere) doesn't silently drop this derived flag
+	"enabled":         true,
+	"client_id":       true,
+	"redirect_url":    true,
+	"allowed_domains": true,
+	// redirect_allowlist: URLs the app JWT may be delivered to after a
+	// Google sign-in (internal/redirectallow). Not secret; admins and the
+	// MCP read tool need to see it to diagnose a rejected redirect.
+	"redirect_allowlist": true,
+	"client_secret_set":  true, // so re-redacting an already-redacted config (double redaction is idempotent elsewhere) doesn't silently drop this derived flag
 }
 
 // mergeAppAuthProviders merges an incoming auth_providers payload onto the

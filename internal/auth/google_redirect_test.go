@@ -1,0 +1,204 @@
+package auth
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/zeeplabs/zeep-orbit/internal/config"
+	"github.com/zeeplabs/zeep-orbit/internal/registry"
+)
+
+const redirectTestSecret = "redirect-allowlist-test-secret"
+
+// failingTransport fails the test if the handler tries to reach Google.
+type failingTransport struct{ calls atomic.Int32 }
+
+func (f *failingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	f.calls.Add(1)
+	return nil, errors.New("network disabled in test")
+}
+
+func newRedirectTestHandler(t *testing.T, appName string, allowlist any) (*AppGoogleHandler, *failingTransport, *registry.Registry) {
+	t.Helper()
+	google := map[string]any{
+		"enabled":      true,
+		"client_id":    "test-client-id",
+		"redirect_url": "https://orbit.example.com/" + appName + "/auth/google/callback",
+	}
+	if allowlist != nil {
+		google["redirect_allowlist"] = allowlist
+	}
+	reg := registry.New()
+	reg.Register(&registry.App{
+		Config: config.AppConfig{
+			Name: appName,
+			Auth: config.AuthConfig{JWTSecret: redirectTestSecret},
+		},
+		SchemaName:    appName,
+		AuthProviders: map[string]any{"google": google},
+	})
+	tr := &failingTransport{}
+	h := NewAppGoogleHandler(nil, reg)
+	h.httpClient = &http.Client{Transport: tr}
+	return h, tr, reg
+}
+
+func serveGoogle(h *AppGoogleHandler, target string) *httptest.ResponseRecorder {
+	r := chi.NewRouter()
+	r.Get("/{app}/auth/google/login", h.Login)
+	r.Get("/{app}/auth/google/callback", h.Callback)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequestWithContext(context.Background(), http.MethodGet, target, nil))
+	return rec
+}
+
+func loginURL(app, redirect string) string {
+	u := "/" + app + "/auth/google/login"
+	if redirect != "" {
+		u += "?redirect=" + url.QueryEscape(redirect)
+	}
+	return u
+}
+
+func TestGoogleLogin_RedirectAllowlist(t *testing.T) {
+	const app = "redirect_test_app"
+	allow := []any{"https://app.example.com/auth/done", "http://127.0.0.1:*/cb/*"}
+
+	tests := []struct {
+		name      string
+		allowlist any
+		redirect  string
+		wantCode  int
+	}{
+		{"allowed https", allow, "https://app.example.com/auth/done", http.StatusFound},
+		{"allowed loopback random port", allow, "http://127.0.0.1:53127/cb/Zx9_aB-3", http.StatusFound},
+		{"no redirect keeps JSON flow", allow, "", http.StatusFound},
+		{"no redirect with no allowlist", nil, "", http.StatusFound},
+		{"not listed", allow, "https://orbit-redirect-test.invalid/", http.StatusBadRequest},
+		{"userinfo bypass", allow, "https://app.example.com@evil.example/auth/done", http.StatusBadRequest},
+		{"loopback other host", allow, "http://localhost:5000/cb/abc", http.StatusBadRequest},
+		{"loopback empty nonce", allow, "http://127.0.0.1:5000/cb/", http.StatusBadRequest},
+		{"fragment", allow, "https://app.example.com/auth/done#x", http.StatusBadRequest},
+		{"absent allowlist denies", nil, "https://app.example.com/auth/done", http.StatusBadRequest},
+		{"empty allowlist denies", []any{}, "https://app.example.com/auth/done", http.StatusBadRequest},
+		{"malformed allowlist denies", "https://app.example.com/auth/done", "https://app.example.com/auth/done", http.StatusBadRequest},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			h, tr, _ := newRedirectTestHandler(t, app, tt.allowlist)
+			rec := serveGoogle(h, loginURL(app, tt.redirect))
+			if rec.Code != tt.wantCode {
+				t.Fatalf("status = %d, want %d (body %q)", rec.Code, tt.wantCode, rec.Body.String())
+			}
+			loc := rec.Header().Get("Location")
+			if tt.wantCode == http.StatusFound {
+				if !strings.HasPrefix(loc, "https://accounts.google.com/o/oauth2/v2/auth?") {
+					t.Fatalf("Location = %q, want Google authorize URL", loc)
+				}
+			} else {
+				if loc != "" {
+					t.Fatalf("rejected request must not redirect, Location = %q", loc)
+				}
+				if got := strings.TrimSpace(rec.Body.String()); got != errRedirectNotAllowed {
+					t.Fatalf("body = %q, want %q", got, errRedirectNotAllowed)
+				}
+			}
+			if n := tr.calls.Load(); n != 0 {
+				t.Fatalf("login made %d outbound calls, want 0", n)
+			}
+		})
+	}
+}
+
+func TestGoogleLogin_StateCarriesAllowedRedirect(t *testing.T) {
+	const app = "redirect_test_app"
+	const redirect = "http://127.0.0.1:53127/cb/nonce123"
+	h, _, _ := newRedirectTestHandler(t, app, []any{"http://127.0.0.1:*/cb/*"})
+	rec := serveGoogle(h, loginURL(app, redirect))
+	loc, err := url.Parse(rec.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse Location: %v", err)
+	}
+	got, ok := verifyState([]byte(redirectTestSecret), loc.Query().Get("state"))
+	if !ok || got != redirect {
+		t.Fatalf("state redirect = %q (ok=%v), want %q", got, ok, redirect)
+	}
+}
+
+func TestGoogleCallback_RevalidatesRedirect(t *testing.T) {
+	const app = "redirect_test_app"
+
+	t.Run("redirect removed from allowlist after login is rejected before code exchange", func(t *testing.T) {
+		// The state is validly signed (as if issued when the URL was still
+		// allowed), but the current allowlist no longer lists it.
+		h, tr, _ := newRedirectTestHandler(t, app, []any{"https://other.example.com/"})
+		state, err := signState([]byte(redirectTestSecret), "https://app.example.com/auth/done")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := serveGoogle(h, "/"+app+"/auth/google/callback?code=abc&state="+url.QueryEscape(state))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400 (body %q)", rec.Code, rec.Body.String())
+		}
+		if loc := rec.Header().Get("Location"); loc != "" {
+			t.Fatalf("must not redirect, Location = %q", loc)
+		}
+		if n := tr.calls.Load(); n != 0 {
+			t.Fatalf("callback contacted Google %d times, want 0", n)
+		}
+	})
+
+	t.Run("disallowed redirect with error param is rejected without redirect", func(t *testing.T) {
+		h, tr, _ := newRedirectTestHandler(t, app, nil)
+		state, err := signState([]byte(redirectTestSecret), "https://evil.example/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := serveGoogle(h, "/"+app+"/auth/google/callback?error=access_denied&state="+url.QueryEscape(state))
+		if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" {
+			t.Fatalf("status = %d, Location = %q; want 400 and no Location", rec.Code, rec.Header().Get("Location"))
+		}
+		if n := tr.calls.Load(); n != 0 {
+			t.Fatalf("callback contacted Google %d times, want 0", n)
+		}
+	})
+
+	t.Run("allowed redirect keeps error redirect behavior", func(t *testing.T) {
+		h, _, _ := newRedirectTestHandler(t, app, []any{"https://app.example.com/auth/done"})
+		state, err := signState([]byte(redirectTestSecret), "https://app.example.com/auth/done")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := serveGoogle(h, "/"+app+"/auth/google/callback?error=access_denied&state="+url.QueryEscape(state))
+		if rec.Code != http.StatusFound {
+			t.Fatalf("status = %d, want 302", rec.Code)
+		}
+		if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "https://app.example.com/auth/done#error=") {
+			t.Fatalf("Location = %q, want allowed redirect with #error=", loc)
+		}
+	})
+
+	t.Run("allowed redirect proceeds to code exchange", func(t *testing.T) {
+		h, tr, _ := newRedirectTestHandler(t, app, []any{"https://app.example.com/auth/done"})
+		state, err := signState([]byte(redirectTestSecret), "https://app.example.com/auth/done")
+		if err != nil {
+			t.Fatal(err)
+		}
+		rec := serveGoogle(h, "/"+app+"/auth/google/callback?code=abc&state="+url.QueryEscape(state))
+		if n := tr.calls.Load(); n != 1 {
+			t.Fatalf("callback contacted Google %d times, want 1 (exchange attempted)", n)
+		}
+		// The fake transport fails, so the handler reports the failure to
+		// the allowed redirect.
+		if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "https://app.example.com/auth/done#error=") {
+			t.Fatalf("Location = %q, want allowed redirect with #error=", loc)
+		}
+	})
+}

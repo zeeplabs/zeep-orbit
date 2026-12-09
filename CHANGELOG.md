@@ -9,9 +9,24 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Read before upgrading
+
+- **Google sign-in now refuses `redirect` URLs that are not on the app's allowlist.** An empty list refuses every `redirect`; logins without `redirect` (token returned as JSON) are unchanged. The **Allowed redirect URLs** field only exists after the upgrade, so pick one:
+  - **No downtime:** before upgrading, store the list through the API on the current version, `PUT /dashboard/api/apps/{id}/auth/providers` with `{"google": {..., "redirect_allowlist": ["https://app.example.com/auth/done"]}}`. Older versions keep the key but don't show it in GET responses, so check it in the Dashboard after the upgrade. Use the same format as below (`https`, or `http` only for `127.0.0.1`/`[::1]`/`localhost`; punycode for internationalized hosts): an invalid stored entry makes every later save of the Google settings fail with `400` until it's fixed in the Dashboard.
+  - **Short window:** upgrade, then add the URLs in Dashboard → app → **Login** → Google → **Allowed redirect URLs**. Logins that pass `redirect` fail with `400 redirect URL not allowed` until then.
+
+### Security
+
+- **Per-app Google sign-in only delivers the JWT to allowed URLs.** `GET /{app}/auth/google/login` accepted any URL in `redirect`, and the callback sent the signed-in user's JWT there in the URL fragment. Apps now have a Google redirect allowlist (`redirect_allowlist`), checked at login and again on the callback before the code exchange; a URL that does not match is refused with `400 redirect URL not allowed` and nothing is redirected or issued. Entries are matched on the parsed URL (scheme, host, port, path), never by prefix. Two wildcards exist: `*` as the port of `127.0.0.1`, `[::1]` or `localhost` (RFC 8252 desktop clients) and `*` as the whole last path segment. Hosts must be ASCII (internationalized domains in punycode), because Go's case folding and the browser's IDN mapping disagree on some characters. Invalid entries are refused on save. New package `internal/redirectallow`; changes in `internal/auth/google.go`, `internal/dashboard/app_providers.go`, `internal/dashboard/handler.go`.
+
+### Added
+
+- **Dashboard: "Allowed redirect URLs" field** on the app Login tab (Google), with a warning when the list is empty. The list is also returned by `orbit_list_app_auth_providers` and documented in the generated API docs.
+
 ### Fixed
 
 - **`/{app}/auth/me` (GET, PATCH) and `/{app}/auth/logout` work for apps with only Google sign-in.** They answered `404 not found` unless email/password sign-in was enabled, so a Google-only app (for example a desktop client) could not read or update its signed-in user. They now accept any app with email or Google sign-in enabled; register, login and refresh stay email-only. These routes now also refuse dashboard-issued app tokens with `401` (app tokens identify the app, not a user, and exist precisely on apps without email sign-in). The generated API docs list `/me` and `/logout` for Google-only apps. Changes in `internal/auth/handler.go`, `internal/auth/jwt.go` (`ParseUserJWT`), `internal/server/middleware.go`, `internal/docs/generator.go`.
+- **Saving an app with an invalid `auth_providers` payload no longer half-applies the update.** `PUT /dashboard/api/apps/{id}` wrote `auth_email_enabled` before merging the providers, so a 400 on the providers still changed the email toggle. The providers are now merged and validated before any write.
 
 ## [1.12.0] — 2026-12-07
 

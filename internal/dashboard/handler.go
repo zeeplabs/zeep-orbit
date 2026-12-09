@@ -948,6 +948,15 @@ func (h *Handler) CreateAppForUser(ctx context.Context, user *DashboardUser, bod
 	if err := validateAppInput(body.Name); err != nil {
 		return nil, &ValidationError{msg: err.Error()}
 	}
+	// Validate auth_providers before creating anything, so a bad
+	// redirect_allowlist never leaves a half-created app behind.
+	if len(body.AuthProviders) > 0 {
+		normalized, err := validateAuthProviders(body.AuthProviders)
+		if err != nil {
+			return nil, err
+		}
+		body.AuthProviders = normalized
+	}
 
 	app, err := CreateApp(ctx, h.pool, body.Name, user.ID, body.AuthEmailEnabled)
 	if err != nil {
@@ -1091,7 +1100,7 @@ func (h *Handler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 	// App config (auth_providers / storage_config / rate_limit_config) is
 	// management-level — only admin can change it. Editor has CanWrite but
 	// not CanManage, so they're blocked here even though they can edit tables.
-	_, role, err := GetApp(r.Context(), h.pool, appID, user)
+	current, role, err := GetApp(r.Context(), h.pool, appID, user)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
@@ -1105,6 +1114,32 @@ func (h *Handler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Merge and validate auth_providers before any write, so a rejected
+	// payload (e.g. an invalid redirect_allowlist entry) leaves the app
+	// untouched instead of half-updated. The merge is onto the stored
+	// value read above — a raw column overwrite would wipe a client_secret
+	// this request doesn't mention (the dashboard UI never gets the
+	// plaintext back to resend).
+	var mergedProviders json.RawMessage
+	if len(body.AuthProviders) > 0 {
+		merged, err := mergeAppAuthProviders(current.AuthProviders, body.AuthProviders)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		merged, err = validateAuthProviders(merged)
+		if err != nil {
+			var valErr *ValidationError
+			if errors.As(err, &valErr) {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": valErr.Error()})
+			} else {
+				h.writeError(w, r, http.StatusInternalServerError, "failed to save auth providers", err)
+			}
+			return
+		}
+		mergedProviders = merged
+	}
+
 	app, err := UpdateApp(r.Context(), h.pool, appID, user, body.AuthEmailEnabled)
 	if err != nil {
 		if errors.Is(err, ErrNotFound) {
@@ -1115,23 +1150,12 @@ func (h *Handler) UpdateApp(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if len(body.AuthProviders) > 0 {
-		// app.AuthProviders still holds the pre-update stored value here
-		// (the UPDATE above only touched auth_email_enabled) — merge onto
-		// it rather than overwriting the column outright, so a client_secret
-		// this specific request doesn't mention (the dashboard UI never
-		// gets the plaintext back to resend) survives instead of being
-		// silently wiped.
-		merged, err := mergeAppAuthProviders(app.AuthProviders, body.AuthProviders)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if err := UpdateAppAuthProvidersRaw(r.Context(), h.pool, app.ID, merged); err != nil {
+	if mergedProviders != nil {
+		if err := UpdateAppAuthProvidersRaw(r.Context(), h.pool, app.ID, mergedProviders); err != nil {
 			h.writeError(w, r, http.StatusInternalServerError, "failed to save auth providers", err)
 			return
 		}
-		app.AuthProviders = merged
+		app.AuthProviders = mergedProviders
 	}
 
 	if body.StorageConfig != nil && body.StorageConfig.Bucket != "" {

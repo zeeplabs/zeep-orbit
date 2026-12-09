@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/zeeplabs/zeep-orbit/internal/config"
@@ -144,6 +145,19 @@ func TestGenerate_GoogleAuthEnabledExposesPaths(t *testing.T) {
 		if _, ok := spec.Paths[path]; !ok {
 			t.Fatalf("expected path %q to be present when Google auth is enabled, got paths: %v", path, keysOf(spec.Paths))
 		}
+	}
+	login := spec.Paths["/myapp/auth/google/login"].Get
+	if _, ok := login.Responses["400"]; !ok {
+		t.Fatalf("expected /google/login to document the 400 for a disallowed redirect")
+	}
+	var redirectDoc string
+	for _, p := range login.Parameters {
+		if p.Name == "redirect" {
+			redirectDoc = p.Description
+		}
+	}
+	if !strings.Contains(redirectDoc, "redirect allowlist") {
+		t.Fatalf("expected the redirect parameter to mention the allowlist, got %q", redirectDoc)
 	}
 }
 

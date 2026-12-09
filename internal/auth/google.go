@@ -18,8 +18,13 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
+	"github.com/zeeplabs/zeep-orbit/internal/redirectallow"
 	"github.com/zeeplabs/zeep-orbit/internal/registry"
 )
+
+// errRedirectNotAllowed is the fixed client-facing message for a redirect
+// URL that is not in the app's Google redirect_allowlist.
+const errRedirectNotAllowed = "redirect URL not allowed"
 
 // AppGoogleHandler handles per-app Google OAuth sign-in.
 type AppGoogleHandler struct {
@@ -110,6 +115,13 @@ func (h *AppGoogleHandler) Login(w http.ResponseWriter, r *http.Request) {
 	_ = clientSecret
 
 	redirect := r.URL.Query().Get("redirect")
+	// The JWT is delivered to this URL after sign-in, so it must be on the
+	// app's allowlist. Rejected before anything else, with no redirect, so
+	// this endpoint can't be used to send a user's token to a third party.
+	if redirect != "" && !h.redirectAllowed(app, redirect) {
+		http.Error(w, errRedirectNotAllowed, http.StatusBadRequest)
+		return
+	}
 
 	state, err := signState([]byte(app.Config.Auth.JWTSecret), redirect)
 	if err != nil {
@@ -153,6 +165,15 @@ func (h *AppGoogleHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		redirect, ok := verifyState([]byte(app.Config.Auth.JWTSecret), state)
 		if !ok {
 			h.redirectOrError(w, r, "", "Login expired, please try again", http.StatusBadRequest)
+			return
+		}
+		// Check again against the current allowlist: an entry removed while
+		// this login was in flight (states live 10 minutes) must stop it.
+		// This runs before the code exchange and before any token exists,
+		// and answers with a plain error (not redirectOrError), so nothing
+		// is ever sent to a URL that isn't allowed.
+		if redirect != "" && !h.redirectAllowed(app, redirect) {
+			http.Error(w, errRedirectNotAllowed, http.StatusBadRequest)
 			return
 		}
 		frontendRedirect = redirect
@@ -346,6 +367,25 @@ func extractAppGoogleInfo(tr *appGoogleTokenResponse) (email, googleID string) {
 }
 
 // If the list is empty, all domains are allowed.
+// redirectAllowed reports whether redirect matches the app's Google
+// redirect_allowlist. An absent or empty list allows nothing. Rejections are
+// logged with the scheme and host only (the path can carry a client nonce).
+func (h *AppGoogleHandler) redirectAllowed(app *registry.App, redirect string) bool {
+	var raw any
+	if cfg, ok := app.AuthProviders["google"].(map[string]any); ok {
+		raw = cfg["redirect_allowlist"]
+	}
+	patterns, malformed := redirectallow.FromConfig(raw)
+	if malformed {
+		log.Printf("app google oauth: app %q has a malformed redirect_allowlist; invalid entries are ignored", app.Config.Name)
+	}
+	if redirectallow.Match(patterns, redirect) {
+		return true
+	}
+	log.Printf("app google oauth: rejected redirect for app %q to %q (not in redirect_allowlist)", app.Config.Name, redirectallow.RedactedTarget(redirect))
+	return false
+}
+
 func (h *AppGoogleHandler) checkAllowedDomain(email string, app *registry.App) bool {
 	if app.AuthProviders == nil {
 		return true
