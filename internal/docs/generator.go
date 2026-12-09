@@ -139,6 +139,9 @@ func generate(apps []*registry.App) *Spec {
 		addAuthProvidersPath(spec, appName)
 		if googleAuthEnabled(app) {
 			addGoogleAuthPaths(spec, appName)
+			if !app.Config.Auth.Providers.Email {
+				addEndUserPaths(spec, appName, security)
+			}
 		}
 
 		if app.StorageConfig != nil {
@@ -498,18 +501,6 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 			"refresh_token": {Type: "string"},
 		},
 	}
-	userSchema := schemaOrRef{
-		Type: "object",
-		Properties: map[string]schemaOrRef{
-			"id":         {Type: "string", Format: "uuid"},
-			"email":      {Type: "string"},
-			"phone":      {Type: "string"},
-			"name":       {Type: "string"},
-			"avatar_url": {Type: "string"},
-			"created_at": {Type: "string", Format: "date-time"},
-			"updated_at": {Type: "string", Format: "date-time"},
-		},
-	}
 
 	spec.Paths[base+"/register"] = pathItem{Post: &operation{
 		Tags: []string{appName}, Summary: "Register", OperationID: "auth_register_" + appName,
@@ -562,6 +553,28 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 			"401": {Description: "Unauthorized"},
 		},
 	}}
+
+	addEndUserPaths(spec, appName, security)
+}
+
+// addEndUserPaths documents the routes that act on the signed-in end user
+// (POST /logout, GET/PATCH /me). They exist for every app with end-user
+// sign-in — email/password or Google — so addAuthPaths calls this and the
+// generator also calls it for Google-only apps.
+func addEndUserPaths(spec *Spec, appName string, security []map[string][]string) {
+	base := fmt.Sprintf("/%s/auth", appName)
+	userSchema := schemaOrRef{
+		Type: "object",
+		Properties: map[string]schemaOrRef{
+			"id":         {Type: "string", Format: "uuid"},
+			"email":      {Type: "string"},
+			"phone":      {Type: "string"},
+			"name":       {Type: "string"},
+			"avatar_url": {Type: "string"},
+			"created_at": {Type: "string", Format: "date-time"},
+			"updated_at": {Type: "string", Format: "date-time"},
+		},
+	}
 
 	spec.Paths[base+"/logout"] = pathItem{Post: &operation{
 		Tags:        []string{appName},

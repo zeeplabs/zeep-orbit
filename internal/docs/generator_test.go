@@ -251,3 +251,26 @@ func keysOf(m map[string]pathItem) []string {
 	}
 	return keys
 }
+
+// Google-only apps have end users too (same _auth_users table), so the
+// spec must document /auth/me and /auth/logout for them, not only the
+// Google routes.
+func TestGenerate_GoogleOnlyAppDocumentsEndUserPaths(t *testing.T) {
+	app := &registry.App{
+		Config: config.AppConfig{Name: "myapp"},
+		AuthProviders: map[string]any{
+			"google": map[string]any{"enabled": true, "client_id": "abc"},
+		},
+	}
+	spec := GenerateForApp(app)
+	for _, path := range []string{"/myapp/auth/me", "/myapp/auth/logout"} {
+		if _, ok := spec.Paths[path]; !ok {
+			t.Fatalf("expected %q for a Google-only app, got paths: %v", path, keysOf(spec.Paths))
+		}
+	}
+	for _, path := range []string{"/myapp/auth/register", "/myapp/auth/login"} {
+		if _, ok := spec.Paths[path]; ok {
+			t.Fatalf("expected %q to be absent for a Google-only app", path)
+		}
+	}
+}

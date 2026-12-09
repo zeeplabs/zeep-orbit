@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"errors"
 	"time"
 
 	jwtlib "github.com/golang-jwt/jwt/v5"
@@ -13,6 +14,12 @@ type Claims struct {
 	Email string `json:"email"`
 	App   string `json:"app"`
 	Role  string `json:"role"`
+	// TokenType is empty for end-user tokens (IssueJWT) and "app_token"
+	// for dashboard-issued app tokens (IssueAppTokenJWT), whose subject is
+	// the app name rather than an _auth_users id. Both are signed with the
+	// app's JWT secret, so ParseJWT accepts either; use ParseUserJWT where
+	// the token must identify an end user.
+	TokenType string `json:"token_type,omitempty"`
 	jwtlib.RegisteredClaims
 }
 
@@ -44,6 +51,24 @@ func ParseJWT(secret []byte, raw string) (*Claims, error) {
 	c, ok := t.Claims.(*Claims)
 	if !ok {
 		return nil, jwtlib.ErrTokenInvalidClaims
+	}
+	return c, nil
+}
+
+// ErrNotUserToken is returned by ParseUserJWT for a valid token that does
+// not identify an end user (an app token).
+var ErrNotUserToken = errors.New("auth: token does not identify an end user")
+
+// ParseUserJWT is ParseJWT for endpoints that act on the signed-in end
+// user (/auth/me, /auth/logout): it rejects app tokens, whose subject is
+// the app name and would otherwise reach _auth_users lookups.
+func ParseUserJWT(secret []byte, raw string) (*Claims, error) {
+	c, err := ParseJWT(secret, raw)
+	if err != nil {
+		return nil, err
+	}
+	if c.TokenType != "" {
+		return nil, ErrNotUserToken
 	}
 	return c, nil
 }

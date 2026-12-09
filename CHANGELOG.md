@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+
+- **`/{app}/auth/me` (GET, PATCH) and `/{app}/auth/logout` work for apps with only Google sign-in.** They answered `404 not found` unless email/password sign-in was enabled, so a Google-only app (for example a desktop client) could not read or update its signed-in user. They now accept any app with email or Google sign-in enabled; register, login and refresh stay email-only. These routes now also refuse dashboard-issued app tokens with `401` (app tokens identify the app, not a user, and exist precisely on apps without email sign-in). The generated API docs list `/me` and `/logout` for Google-only apps. Changes in `internal/auth/handler.go`, `internal/auth/jwt.go` (`ParseUserJWT`), `internal/server/middleware.go`, `internal/docs/generator.go`.
+
 ## [1.12.0] — 2026-12-07
 
 First stable release of the 1.12 line: the **AI Frontend Builder** (describe a frontend in a chat, preview it live against a backend app, publish it), published as `v1.12.0-beta.1` to `v1.12.0-beta.9` and promoted unchanged. This section adds no code since beta.9. The detailed entries of each pre-release are kept below, from `[1.12.0-beta.9]` down to `[1.12.0-beta.1]`.
