@@ -26,6 +26,7 @@ import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Icon } from "@/components/ui/icon";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { endUserAuthEnabled } from "@/lib/appAuth";
 import {
   Dialog,
   DialogContent,
@@ -224,7 +225,7 @@ function DatabaseTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data
   const deleteTable = useDeleteAppTable(app.id);
 
   const { data: sysCfg } = useSystemConfig();
-  const requireRls = Boolean(sysCfg?.require_rls_default) && app.auth_email_enabled;
+  const requireRls = Boolean(sysCfg?.require_rls_default) && endUserAuthEnabled(app);
   const defaultRls = requireRls ? "enabled" : "";
 
   const addTable = () => {
@@ -253,7 +254,7 @@ function DatabaseTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data
             appId={app.id}
             table={tbl}
             otherTables={app.tables.filter((other) => other.id && other.id !== tbl.id)}
-            authEmailEnabled={app.auth_email_enabled}
+            endUserAuthEnabled={endUserAuthEnabled(app)}
             locked={editingKey !== null && editingKey !== tbl.id}
             startInEdit={false}
             onEnterEdit={() => setEditingKey(tbl.id!)}
@@ -272,7 +273,7 @@ function DatabaseTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data
             appId={app.id}
             table={draftTable}
             otherTables={app.tables.filter((other) => other.id)}
-            authEmailEnabled={app.auth_email_enabled}
+            endUserAuthEnabled={endUserAuthEnabled(app)}
             draftRlsHint={requireRls ? t("tableCard.defaultRlsHint") : ""}
             locked={false}
             startInEdit
@@ -469,15 +470,15 @@ function LoginTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]>
   );
 }
 
-// End-user business roles (ROLECFG-01..08). Gated by auth_email_enabled —
-// same pattern as the fix ROWPOL-25 for the `_auth_users` FK dropdown — since
-// the end-user "role" claim only exists when end-user auth is on.
-function EnduserRolesSection({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]> }) {
+// End-user business roles (ROLECFG-01..08). Shown when any end-user login is on (email/password or
+// a provider such as Google): the "role" claim exists for all of them, and a Google-only app
+// needs to define roles and the default like any other. See endUserAuthEnabled.
+export function EnduserRolesSection({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]> }) {
   const { t } = useTranslation();
   const updateRoles = useUpdateAppEnduserRoles();
   const [newRole, setNewRole] = useState("");
 
-  if (!app.auth_email_enabled) return null;
+  if (!endUserAuthEnabled(app)) return null;
 
   const roles = app.enduser_roles_config;
   const defaultRole = app.default_enduser_role || "member";
@@ -807,6 +808,16 @@ function ApiTab({ app }: { app: NonNullable<ReturnType<typeof useApp>["data"]> }
             onClick={() => { navigator.clipboard.writeText(baseUrl); toast.success(t("appDetails.copied")); }}
           >
             <Icon name="content_copy" size={15} />
+          </Button>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <p className="min-w-0 flex-1 text-[12px] text-[var(--text-secondary)]">{t("appDetails.apiDocsHint")}</p>
+          <Button asChild variant="outline" size="sm" className="shrink-0 gap-1.5">
+            <a href={`/docs/${app.name}`} target="_blank" rel="noopener noreferrer">
+              <Icon name="description" size={15} />
+              {t("appDetails.apiDocsButton")}
+              <Icon name="open_in_new" size={14} />
+            </a>
           </Button>
         </div>
       </Panel>

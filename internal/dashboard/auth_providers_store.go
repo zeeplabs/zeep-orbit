@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log"
 	"os"
 	"strings"
 	"time"
@@ -36,6 +37,11 @@ type AuthProviderResponse struct {
 	Config    json.RawMessage `json:"config,omitempty"`
 	ConfigSet bool            `json:"config_set"`
 	UpdatedAt time.Time       `json:"updated_at"`
+
+	// DecryptFailed is true when a stored config exists but could not be
+	// decrypted (wrong or missing encryption key). Config is then "{}", which
+	// callers must not read as "nothing configured".
+	DecryptFailed bool `json:"-"`
 }
 
 // authProviderUpsertInput is the JSON body for upserting a provider.
@@ -173,7 +179,9 @@ func decryptProviderRow(row *AuthProviderRow) *AuthProviderResponse {
 
 	decrypted, err := crypto.Decrypt(row.ConfigJSON)
 	if err != nil {
+		log.Printf("auth provider %q: stored config cannot be decrypted (check DASHBOARD_BOOTSTRAP_SECRET / GOOGLE_OAUTH_ENCRYPTION_KEY): %v", row.Provider, err)
 		resp.Config = json.RawMessage("{}")
+		resp.DecryptFailed = true
 		return resp
 	}
 

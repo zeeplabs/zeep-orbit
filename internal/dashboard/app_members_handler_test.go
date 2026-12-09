@@ -13,6 +13,7 @@ package dashboard
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -809,4 +810,68 @@ func countAuditLog(t *testing.T, pool *db.Pool, action string) int {
 		t.Fatalf("count audit log: %v", err)
 	}
 	return n
+}
+
+// An app admin who is not a superadmin cannot call the superadmin-only GET /users, so the members
+// tab used to show a bare user id for every member. The list now carries each member's name and
+// email, read in the same query, for the callers allowed to list at all (CanManage or superadmin).
+func TestListAppMembers_CarriesNameAndEmailForANonSuperadminManager(t *testing.T) {
+	pool, h, actors, backendAppID, _ := appMembersHandlerTestPool(t)
+	defer pool.Close()
+
+	list := func(actor *DashboardUser) []AppMember {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/dashboard/api/apps/"+backendAppID+"/members", nil)
+		req = withUser(req, actor)
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", backendAppID)
+		req = req.WithContext(withCtx(req, rctx))
+		w := httptest.NewRecorder()
+		h.ListAppMembers(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s list: %d %s", actor.Email, w.Code, w.Body.String())
+		}
+		var resp struct {
+			Members []AppMember `json:"members"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		return resp.Members
+	}
+
+	// appadmin is a plain "member" at the dashboard level: GET /users would be 403 for them.
+	if actors["appadmin"].Role == "superadmin" {
+		t.Fatal("fixture: appadmin must not be a superadmin")
+	}
+	for _, actor := range []*DashboardUser{actors["appadmin"], actors["super"]} {
+		byID := map[string]AppMember{}
+		for _, m := range list(actor) {
+			byID[m.UserID] = m
+		}
+		for _, key := range []string{"appadmin", "appeditor"} {
+			u := actors[key]
+			m, ok := byID[u.ID]
+			if !ok {
+				t.Fatalf("%s: member %s missing from the list", actor.Email, key)
+			}
+			if m.UserEmail != u.Email || m.UserName != u.Name {
+				t.Errorf("%s: member %s = name %q email %q, want %q %q", actor.Email, key, m.UserName, m.UserEmail, u.Name, u.Email)
+			}
+		}
+	}
+
+	// Still a management surface: an editor and an outsider get 403, so no identity leaks to them.
+	for _, key := range []string{"appeditor", "outsider"} {
+		req := httptest.NewRequest(http.MethodGet, "/dashboard/api/apps/"+backendAppID+"/members", nil)
+		req = withUser(req, actors[key])
+		rctx := chi.NewRouteContext()
+		rctx.URLParams.Add("id", backendAppID)
+		req = req.WithContext(withCtx(req, rctx))
+		w := httptest.NewRecorder()
+		h.ListAppMembers(w, req)
+		if w.Code != http.StatusForbidden || strings.Contains(w.Body.String(), "@example.com") {
+			t.Errorf("%s: %d %s, want 403 with no identities", key, w.Code, w.Body.String())
+		}
+	}
 }

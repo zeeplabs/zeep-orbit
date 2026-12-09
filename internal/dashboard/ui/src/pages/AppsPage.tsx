@@ -1,14 +1,16 @@
 import { useState, useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation, Trans } from "react-i18next";
 import { toast } from "sonner";
-import { useApps, useDeleteApp, useAIProviderStatus, AppDef, authFetch } from "../lib/api";
+import { useApps, useDeleteApp, useAIProviderStatus, useBuilderStatus, useBuilderSessions, AppDef, authFetch, type BuilderSession } from "../lib/api";
 import { BuildWithAIDrawer } from "@/components/patterns/BuildWithAIDrawer";
+import { NewBuilderSessionDialog } from "@/components/patterns/NewBuilderSessionDialog";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Icon } from "@/components/ui/icon";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   Dialog,
   DialogContent,
@@ -85,7 +87,17 @@ function Chip({
 
 // --- Section header ---
 
-function SectionHeader({ icon, label, count }: { icon: string; label: string; count: number }) {
+function SectionHeader({
+  icon,
+  label,
+  count,
+  action,
+}: {
+  icon: string;
+  label: string;
+  count: number;
+  action?: React.ReactNode;
+}) {
   return (
     <div className="mb-4 flex items-center gap-2.5">
       <Icon name={icon} size={18} className="text-[var(--text-tertiary)]" />
@@ -93,16 +105,104 @@ function SectionHeader({ icon, label, count }: { icon: string; label: string; co
       <span className="rounded-full bg-[var(--sunken)] px-2 py-0.5 text-xs text-[var(--text-tertiary)]">
         {count}
       </span>
+      {action && <div className="ml-auto">{action}</div>}
     </div>
   );
 }
+
+// --- Builder session card: the way back into an app that is being built with AI ---
+
+function BuilderSessionCard({ session }: { session: BuilderSession }) {
+  const { t, i18n } = useTranslation();
+  const updated = new Date(session.updated_at).toLocaleString(i18n.language, { dateStyle: "medium", timeStyle: "short" });
+  return (
+    <Link
+      to={`/builder/${session.id}`}
+      className="flex h-full flex-col gap-3 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-5 transition-colors hover:border-[var(--border-strong)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--primary)]"
+    >
+      <div className="flex min-w-0 items-center gap-2">
+        <Icon name="auto_awesome" size={18} className="shrink-0 text-[var(--accent)]" />
+        <span className="truncate text-[14.5px] font-bold text-[var(--text-primary)]">
+          {session.title.trim() || t("apps.builderSessionUntitled")}
+        </span>
+      </div>
+      <span className="text-xs text-[var(--text-tertiary)]">{t("apps.builderSessionUpdated", { date: updated })}</span>
+      <div className="mt-auto flex items-center justify-between gap-2">
+        {session.frontend_app_id ? (
+          <span className="rounded-full bg-[var(--sunken)] px-2 py-0.5 text-xs text-[var(--text-secondary)]">
+            {t("apps.builderSessionPublished")}
+          </span>
+        ) : (
+          <span />
+        )}
+        <span className="flex items-center gap-1 text-[12.5px] font-semibold text-[var(--primary)]">
+          {t("apps.builderSessionOpen")}
+          <Icon name="arrow_forward" size={14} />
+        </span>
+      </div>
+    </Link>
+  );
+}
+
+// --- "Create with AI" (AI Frontend Builder) entry button ---
+
+// Disabled (never hidden) when the builder can't be used, with the reason as tooltip. The disabled
+// <button> doesn't receive pointer/focus events, so the tooltip trigger is a focusable wrapper.
+function CreateWithAIButton({
+  loading,
+  available,
+  unavailableMessage,
+  onClick,
+}: {
+  loading: boolean;
+  available: boolean;
+  unavailableMessage: string;
+  onClick: () => void;
+}) {
+  const { t } = useTranslation();
+  const disabled = loading || !available;
+  const button = (
+    <Button
+      type="button"
+      size="sm"
+      variant="outline"
+      className="gap-2"
+      disabled={disabled}
+      aria-busy={loading}
+      aria-describedby={disabled ? "builder-entry-reason" : undefined}
+      onClick={onClick}
+    >
+      <Icon name={loading ? "progress_activity" : "auto_awesome"} size={16} className={loading ? "animate-spin" : undefined} />
+      {t("builder.newSession.button")}
+    </Button>
+  );
+
+  if (!disabled) return button;
+
+  return (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <span tabIndex={0} className="inline-flex rounded-[10px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+          {button}
+        </span>
+      </TooltipTrigger>
+      <TooltipContent className="max-w-xs">{unavailableMessage}</TooltipContent>
+      <span id="builder-entry-reason" className="sr-only">
+        {unavailableMessage}
+      </span>
+    </Tooltip>
+  );
+}
+
+// Cards share the row: tracks grow (1fr) so the row is always filled, and the column count follows
+// the width. A fixed 280-340px track left an empty band at the right at most widths.
+const appsGridCls = "grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4";
 
 // --- Backend App Card ---
 
 interface AppCardProps {
   app: AppDef;
   currentUserId?: string;
-  onEdit: (app: AppDef) => void;
   onDelete: (app: AppDef) => void;
   onUsers: (app: AppDef) => void;
 }
@@ -111,7 +211,7 @@ interface AppCardProps {
 const cardFooterBtn =
   "flex h-9 items-center justify-center gap-1.5 rounded-[8px] border border-[var(--border-strong)] bg-transparent text-xs font-semibold text-[var(--text-secondary)] transition-colors hover:border-[var(--primary)] hover:text-[var(--text-primary)]";
 
-function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps) {
+export function AppCard({ app, currentUserId, onDelete, onUsers }: AppCardProps) {
   const { t } = useTranslation();
   const initial = app.name.charAt(0).toUpperCase();
   const authOn = app.auth_email_enabled;
@@ -121,7 +221,9 @@ function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps
       : app.owner_name || app.owner_email || t("apps.ownerYou");
 
   return (
-    <div className="flex h-full flex-col gap-3.5 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-5 transition-colors hover:border-[var(--border-strong)]">
+    // The whole card opens the app: the title is the link and stretches over the card (after:inset-0),
+    // so one real link serves mouse, keyboard and screen readers. The footer buttons sit above it.
+    <div className="relative flex h-full flex-col gap-3.5 rounded-[14px] border border-[var(--border)] bg-[var(--surface)] p-5 transition-colors hover:border-[var(--primary)]">
       {/* HEADER */}
       <div className="flex items-center gap-3">
         <div
@@ -135,9 +237,14 @@ function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps
             className="truncate text-[14.5px] font-bold text-[var(--text-primary)]"
             style={{ fontFamily: "var(--font-display)" }}
           >
-            {app.name}
+            <Link
+              to={`/apps/${app.id}`}
+              className="outline-none after:absolute after:inset-0 after:rounded-[14px] after:content-[''] focus-visible:after:ring-2 focus-visible:after:ring-ring"
+            >
+              {app.name}
+            </Link>
           </h3>
-          <span className="truncate text-xs text-[var(--text-tertiary)]">
+          <span className="block truncate text-xs text-[var(--text-tertiary)]">
             {t("apps.ownedBy", { owner })}
           </span>
         </div>
@@ -162,7 +269,7 @@ function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps
       </div>
 
       {/* FOOTER */}
-      <div className="mt-auto flex items-center gap-1.5 border-t border-[var(--border)] pt-3">
+      <div className="relative z-10 mt-auto flex items-center gap-1.5 border-t border-[var(--border)] pt-3">
         <button type="button" className={cn(cardFooterBtn, "flex-1")} onClick={() => onUsers(app)}>
           <Icon name="group" size={16} />
           {t("apps.users")}
@@ -174,14 +281,6 @@ function AppCard({ app, currentUserId, onEdit, onDelete, onUsers }: AppCardProps
         >
           <Icon name="description" size={16} />
           {t("apps.apiDocs")}
-        </button>
-        <button
-          type="button"
-          className={cn(cardFooterBtn, "w-9")}
-          onClick={() => onEdit(app)}
-          title={t("apps.edit")}
-        >
-          <Icon name="edit" size={16} />
         </button>
         <button
           type="button"
@@ -366,6 +465,36 @@ export default function AppsPage() {
   const { data: aiProviderStatus } = useAIProviderStatus();
   const aiProviderReady = Boolean(aiProviderStatus?.enabled && aiProviderStatus?.has_key);
 
+  // Create with AI (ai-frontend-builder T35): the entry point stays disabled, with the reason
+  // from GET /builder/status, whenever the builder can't serve sessions (AFB-03).
+  const [showNewBuilderSession, setShowNewBuilderSession] = useState(false);
+  const builderStatus = useBuilderStatus();
+  const builderAvailable = builderStatus.data?.available === true;
+  const builderReason = builderStatus.data?.reason ?? "";
+  const builderUnavailableMessage = builderStatus.isLoading
+    ? t("builder.newSession.checking")
+    : builderStatus.isError
+    ? t("builder.newSession.reason.status_error")
+    : builderReason === "not_configured"
+    ? t("builder.newSession.reason.not_configured")
+    : builderReason === "disabled"
+    ? t("builder.newSession.reason.disabled")
+    : builderReason === "provider_not_configured"
+    ? t("builder.newSession.reason.provider_not_configured")
+    : builderReason === "model_not_in_catalog"
+    ? t("builder.newSession.reason.model_not_in_catalog")
+    : builderReason === "budget_not_configured"
+    ? t("builder.newSession.reason.budget_not_configured")
+    : builderReason === "builder_unreachable"
+    ? t("builder.newSession.reason.builder_unreachable")
+    : t("builder.newSession.reason.unknown");
+  // With no frontend apps yet the section is only worth showing when a builder is deployed;
+  // otherwise installs without a builder would get an empty section holding a dead button.
+  const showBuilderEntry = !builderStatus.isLoading && !builderStatus.isError && builderReason !== "not_configured";
+  // Sessions being built with AI. Without this list a user who leaves the builder page can
+  // only come back through the URL: an unpublished session shows up nowhere else.
+  const builderSessions = useBuilderSessions(showBuilderEntry).data ?? [];
+
   // Frontend create modal
   const [showFeCreate, setShowFeCreate] = useState(false);
   const [newFeName, setNewFeName] = useState("");
@@ -415,7 +544,6 @@ export default function AppsPage() {
   }, []);
 
   // Handlers
-  function handleEdit(app: AppDef) { navigate(`/apps/${app.id}`); }
   function handleUsers(app: AppDef) { navigate(`/apps/${app.id}?tab=users`); }
 
   async function handleConfirmDelete() {
@@ -611,24 +739,53 @@ AFTER CLONE
         />
       )}
 
+      {/* The frontend section (and its builder entry) only renders with apps; an empty
+          installation still needs a way into the builder, which can create its own backend. */}
+      {showEmpty && showBuilderEntry && (
+        <div className="mt-4 flex justify-center">
+          <TooltipProvider delayDuration={200}>
+            <CreateWithAIButton
+              loading={builderStatus.isLoading}
+              available={builderAvailable}
+              unavailableMessage={builderUnavailableMessage}
+              onClick={() => setShowNewBuilderSession(true)}
+            />
+          </TooltipProvider>
+        </div>
+      )}
+
       {showGrid && (
         <>
           {(apps?.length ?? 0) > 0 && (
             <>
               <SectionHeader icon="grid_view" label={t("apps.backendSection")} count={apps?.length ?? 0} />
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,340px))] gap-4">
+              <div className={appsGridCls}>
                 {(apps || []).map((app) => (
                   <AppCard key={app.id} app={app} currentUserId={me?.id}
-                    onEdit={handleEdit} onDelete={setDeleteTarget} onUsers={handleUsers} />
+                    onDelete={setDeleteTarget} onUsers={handleUsers} />
                 ))}
               </div>
             </>
           )}
 
-          {frontendApps.length > 0 && (
+          {(frontendApps.length > 0 || showBuilderEntry) && (
             <div className={cn((apps?.length ?? 0) > 0 && "mt-10")}>
-              <SectionHeader icon="language" label={t("apps.frontendSection")} count={frontendApps.length} />
-              <div className="grid grid-cols-[repeat(auto-fill,minmax(280px,340px))] gap-4">
+              <SectionHeader
+                icon="language"
+                label={t("apps.frontendSection")}
+                count={frontendApps.length}
+                action={
+                  <TooltipProvider delayDuration={200}>
+                    <CreateWithAIButton
+                      loading={builderStatus.isLoading}
+                      available={builderAvailable}
+                      unavailableMessage={builderUnavailableMessage}
+                      onClick={() => setShowNewBuilderSession(true)}
+                    />
+                  </TooltipProvider>
+                }
+              />
+              <div className={appsGridCls}>
                 {frontendApps.map((app) => (
                   <FrontendCard key={app.id} app={app}
                     onSync={openSync}
@@ -641,6 +798,30 @@ AFTER CLONE
             </div>
           )}
         </>
+      )}
+
+      {!isLoading && builderSessions.length > 0 && (
+        <div className="mt-10">
+          <SectionHeader
+            icon="auto_awesome"
+            label={t("apps.builderSection")}
+            count={builderSessions.length}
+            action={
+              <Link
+                to="/builder/usage"
+                className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--primary)] underline-offset-2 hover:underline"
+              >
+                <Icon name="receipt_long" size={16} />
+                {t("builder.usage.link")}
+              </Link>
+            }
+          />
+          <div className={appsGridCls}>
+            {builderSessions.map((session) => (
+              <BuilderSessionCard key={session.id} session={session} />
+            ))}
+          </div>
+        </div>
       )}
 
       {feError && !showGrid && !isLoading && (
@@ -911,6 +1092,12 @@ AFTER CLONE
       </Dialog>
 
       <BuildWithAIDrawer open={showBuildWithAI} onOpenChange={setShowBuildWithAI} />
+
+      <NewBuilderSessionDialog
+        open={showNewBuilderSession}
+        onOpenChange={setShowNewBuilderSession}
+        apps={apps ?? []}
+      />
     </>
   );
 }
