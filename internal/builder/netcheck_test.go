@@ -444,3 +444,81 @@ func TestValidateAddr(t *testing.T) {
 		}
 	}
 }
+
+func TestNextCheckDelay_BacksOffAfterFailuresAndResetsOnAnythingElse(t *testing.T) {
+	const base, interval = 15 * time.Second, 5 * time.Minute
+	retry := time.Duration(0)
+	var got []time.Duration
+	for range 7 {
+		var wait time.Duration
+		wait, retry = nextCheckDelay(IsolationFailed, retry, base, interval)
+		got = append(got, wait)
+	}
+	want := []time.Duration{15 * time.Second, 30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, interval, interval}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("delays = %v, want %v", got, want)
+		}
+	}
+	for _, st := range []IsolationState{IsolationVerified, IsolationUnverified} {
+		wait, next := nextCheckDelay(st, retry, base, interval)
+		if wait != interval || next != 0 {
+			t.Errorf("%s: wait %v retry %v, want the full interval and a reset backoff", st, wait, next)
+		}
+	}
+}
+
+// A check that fails right after the pod starts (the network policy is not
+// attached yet) is re-checked soon: the state turns verified long before the
+// 5 minute interval would have run the next check.
+func TestNetCheck_RunRechecksSoonAfterAFailure(t *testing.T) {
+	f := &fakeNet{answers: map[string]error{tPublic: nil, tOrbit: errDNS, tExtra: errRefused, tControl: nil}}
+	c, _, _ := newChecker(t, f, nil) // default interval: 5 minutes
+	c.retryBase = 5 * time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+
+	deadline := time.After(5 * time.Second)
+	for c.Status().State != IsolationFailed {
+		select {
+		case <-deadline:
+			t.Fatal("the first check did not fail")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	// The firewall rules arrive: the public canary is now blocked.
+	f.mu.Lock()
+	f.answers[tPublic] = errNoRoute
+	f.mu.Unlock()
+	for c.Status().State != IsolationVerified {
+		select {
+		case <-deadline:
+			t.Fatal("a failed check was not re-checked soon")
+		case <-time.After(time.Millisecond):
+		}
+	}
+	cancel()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not stop on cancel")
+	}
+}
+
+// A misconfiguration keeps failing: the retries do not turn it into verified.
+func TestNetCheck_RunKeepsReportingARealFailure(t *testing.T) {
+	f := &fakeNet{answers: map[string]error{tPublic: nil, tOrbit: errDNS, tExtra: errRefused, tControl: nil}}
+	c, _, _ := newChecker(t, f, nil)
+	c.retryBase = time.Millisecond
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { c.Run(ctx); close(done) }()
+	time.Sleep(100 * time.Millisecond)
+	if st := c.Status(); st.State != IsolationFailed {
+		t.Errorf("state = %s after repeated checks, want failed", st.State)
+	}
+	cancel()
+	<-done
+}

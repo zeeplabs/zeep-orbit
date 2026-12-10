@@ -1,6 +1,7 @@
 import { describe, test, expect, vi, beforeEach } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { ApiError } from '@/lib/api'
 
 const api = vi.hoisted(() => ({ mint: vi.fn(), rebuild: vi.fn() }))
 
@@ -123,5 +124,33 @@ describe('PreviewPanel rebuild after a workspace loss', () => {
     rerender(panel({ state: 'succeeded', reloadId: 12 }))
     await screen.findByText(/couldn't rebuild the preview/i)
     expect(api.rebuild).toHaveBeenCalledTimes(1)
+  })
+
+  test('the empty state is not drawn under the rebuilding message', async () => {
+    api.mint.mockResolvedValue(token(false))
+    render(panel(build))
+    expect(await screen.findByText(/rebuilding the preview/i)).toBeInTheDocument()
+    expect(screen.queryByText(/no preview yet/i)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^load preview$/i })).not.toBeInTheDocument()
+  })
+
+  test('a running turn (409 turn_active) is waited for, not shown as an error', async () => {
+    api.mint.mockResolvedValueOnce(token(false)).mockResolvedValue(token(true))
+    api.rebuild.mockRejectedValue(new ApiError('a turn is already in progress', 409, 'turn_active'))
+    const { rerender } = render(panel(build))
+
+    expect(await screen.findByText(/rebuilding the preview/i)).toBeInTheDocument()
+    expect(screen.queryByText(/couldn't rebuild the preview/i)).not.toBeInTheDocument()
+
+    // The assistant's turn builds: the new build event brings the preview in.
+    rerender(panel({ state: 'succeeded', reloadId: 15 }))
+    expect(await screen.findByTitle(/live preview/i)).toBeInTheDocument()
+  })
+
+  test('nothing to rebuild from (409 nothing_to_rebuild) is an error with the button', async () => {
+    api.mint.mockResolvedValue(token(false))
+    api.rebuild.mockRejectedValue(new ApiError('no build to restore the preview from', 409, 'nothing_to_rebuild'))
+    render(panel(build))
+    expect(await screen.findByText(/couldn't rebuild the preview/i)).toBeInTheDocument()
   })
 })
