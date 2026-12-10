@@ -192,8 +192,22 @@ func TestNetCheck_States(t *testing.T) {
 		},
 		{
 			name:      "one definitive negative is enough",
-			answers:   map[string]error{tPublic: errLocalFDs, tOrbit: errDNS, tExtra: errLocalFDs, tControl: nil},
+			answers:   map[string]error{tPublic: errLocalFDs, tOrbit: errRefused, tExtra: errLocalFDs, tControl: nil},
 			wantState: IsolationVerified,
+		},
+		{
+			// A name that does not resolve was never tested: a typo in the
+			// canary address gives the same answer as isolation (issue #156).
+			name:       "a canary that does not resolve proves nothing",
+			answers:    map[string]error{tPublic: errLocalFDs, tOrbit: errDNS, tExtra: errLocalFDs, tControl: nil},
+			wantState:  IsolationUnverified,
+			wantReason: IsolationReasonInconclusive,
+		},
+		{
+			name:       "only unresolvable canaries: inconclusive",
+			answers:    map[string]error{tPublic: errDNS, tOrbit: errDNS, tExtra: errDNS, tControl: nil},
+			wantState:  IsolationUnverified,
+			wantReason: IsolationReasonInconclusive,
 		},
 		{
 			name:       "no canary configured",
@@ -335,7 +349,7 @@ func TestNetCheck_NotRunAndStale(t *testing.T) {
 }
 
 func TestNetCheck_TransitionLogs(t *testing.T) {
-	f := &fakeNet{answers: map[string]error{tPublic: errNoRoute, tOrbit: errDNS, tExtra: errRefused, tControl: nil}}
+	f := &fakeNet{answers: map[string]error{tPublic: errNoRoute, tOrbit: errRefused, tExtra: errRefused, tControl: nil}}
 	c, logs, _ := newChecker(t, f, nil)
 	c.Check(context.Background())
 	c.Check(context.Background())
@@ -348,6 +362,41 @@ func TestNetCheck_TransitionLogs(t *testing.T) {
 	c.Check(context.Background())
 	if !strings.Contains(logs.String(), "level=WARN") {
 		t.Fatalf("a failed check must warn:\n%s", logs.String())
+	}
+}
+
+// A canary that does not resolve is not tested, so a wrong name can never make
+// the check fail. The check cannot tell a wrong name from isolation (Docker's
+// internal-network resolver answers both the same way), so it says so in the
+// log, by id, when the set of unresolved canaries changes (issue #156).
+func TestNetCheck_WarnsOnUnresolvedCanary(t *testing.T) {
+	f := &fakeNet{answers: map[string]error{tPublic: errNoRoute, tOrbit: errDNS, tExtra: errRefused, tControl: nil}}
+	c, logs, _ := newChecker(t, f, nil)
+	st := c.Check(context.Background())
+	if st.State != IsolationVerified {
+		t.Fatalf("the public canary still proves isolation: %+v", st)
+	}
+	out := logs.String()
+	if !strings.Contains(out, "level=WARN") || !strings.Contains(out, "did not resolve") || !strings.Contains(out, "orbit") {
+		t.Fatalf("an unresolved canary must be warned about by id:\n%s", out)
+	}
+	if strings.Contains(out, "internal.example") {
+		t.Fatalf("the warning leaks an address:\n%s", out)
+	}
+	c.Check(context.Background())
+	if n := strings.Count(logs.String(), "did not resolve"); n != 1 {
+		t.Fatalf("an unchanged set of unresolved canaries warns once, got %d:\n%s", n, logs.String())
+	}
+	f.mu.Lock()
+	f.answers[tOrbit] = errRefused
+	f.mu.Unlock()
+	c.Check(context.Background())
+	f.mu.Lock()
+	f.answers[tOrbit] = errDNS
+	f.mu.Unlock()
+	c.Check(context.Background())
+	if n := strings.Count(logs.String(), "did not resolve"); n != 2 {
+		t.Fatalf("a canary that stops resolving again warns again, got %d:\n%s", n, logs.String())
 	}
 }
 

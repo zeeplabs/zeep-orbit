@@ -408,11 +408,13 @@ O Orbit não cria isolamento de rede, então o builder o verifica. De dentro do 
 
 Cada verificação envia só um handshake TCP (timeout de 3 segundos) e fecha a conexão na hora: nenhum byte é escrito e nenhuma credencial é usada. Hosts e portas nunca aparecem nos logs nem na API, só os ids dos canários acima.
 
+**O nome de um canário precisa resolver a partir do builder.** Se o nome de um canário não resolve, o builder não consegue distinguir nome errado de isolamento (numa rede interna do Docker o resolvedor dá a mesma resposta aos dois), então esse canário não é testado: ele nunca falha e não conta para `verified`. O builder registra um aviso no log com o id do canário quando isso acontece. Aponte `BUILDER_CANARY_ORBIT_ADDR` para um nome que o resolvedor da plataforma responde (no Kubernetes, o nome do Service do Orbit que o chart define); no Compose o nome `orbit` não resolve de propósito, por isso não há canário `orbit` lá e o canário `public` faz o trabalho.
+
 | Estado | Significado |
 |--------|-------------|
-| `verified` | Nenhum canário foi alcançado, o controle positivo funcionou e pelo menos um canário recebeu uma negativa definitiva (recusado, inalcançável, filtrado, ou nome que não resolve). |
+| `verified` | Nenhum canário foi alcançado, o controle positivo funcionou e pelo menos um canário recebeu uma negativa definitiva (recusado, inalcançável, ou filtrado depois de o nome resolver). Um canário cujo nome não resolve não foi testado e não conta. |
 | `failed` | Pelo menos um canário foi alcançado: o builder **não** está isolado dele. Razão `reachable`. |
-| `unverified` | A verificação não consegue provar o isolamento. Razões (na resposta de health e nos logs do builder; o Orbit lê só o estado e trata um builder que não informa nada, como uma versão antiga, como `unverified`): `not_run` (nenhuma verificação terminou), `no_canary`, `no_control` (nenhum registry configurado), `control_failed` (o proxy está inacessível: tudo bloqueado, ou o proxy caiu), `inconclusive` (só erros locais), `stale` (o último resultado tem mais de dois intervalos). |
+| `unverified` | A verificação não consegue provar o isolamento. Razões (na resposta de health e nos logs do builder; o Orbit lê só o estado e trata um builder que não informa nada, como uma versão antiga, como `unverified`): `not_run` (nenhuma verificação terminou), `no_canary`, `no_control` (nenhum registry configurado), `control_failed` (o proxy está inacessível: tudo bloqueado, ou o proxy caiu), `inconclusive` (nenhum canário recebeu negativa definitiva: só erros locais, ou nomes que não resolvem), `stale` (o último resultado tem mais de dois intervalos). |
 
 **Onde ver.** `GET /dashboard/api/builder/status` devolve `available` e `reason` a todo usuário logado, e `network_isolation` (`verified`, `unverified` ou `failed`) só a um superadmin, que também vê um banner na página do builder quando o estado não é `verified`. O estado é lido da resposta de health do builder a cada requisição; o Orbit não guarda cópia, então todas as réplicas concordam.
 
