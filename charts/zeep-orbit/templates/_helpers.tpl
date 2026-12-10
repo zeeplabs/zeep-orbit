@@ -91,13 +91,23 @@ app.kubernetes.io/component: registry-proxy
 
 {{/*
 Validates one entry of builder.networkPolicy.dns.cidrs and prints it. A
-malformed entry fails the render; the check catches typos, it does not validate
-every prefix length. Call with the entry as the context.
+malformed entry fails the render. A prefix wider than /24 (IPv4) or /64 (IPv6)
+also fails it: these entries open port 53 (TCP and UDP) to the whole range, and
+a DNS destination is a resolver, not a network. A wide range, or /0, would let
+code in a build step tunnel over port 53 to any host in it, and the network
+self-test (whose canary is on port 443) would still report "verified". List
+each resolver on its own. Call with the entry as the context.
 */}}
 {{- define "zeep-orbit.networkPolicy.dnsCidr" -}}
 {{- $c := toString . -}}
 {{- if not (regexMatch "^([0-9]{1,3}(\\.[0-9]{1,3}){3}|[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*)/[0-9]{1,3}$" $c) -}}
 {{- fail (printf "builder.networkPolicy.dns.cidrs: %q is not a CIDR (expected e.g. 172.20.0.10/32)" $c) -}}
+{{- end -}}
+{{- $bits := int (regexFind "[0-9]+$" $c) -}}
+{{- if and (contains ":" $c) (lt $bits 64) -}}
+{{- fail (printf "builder.networkPolicy.dns.cidrs: %q is too wide (IPv6 prefix must be /64 or longer): list each DNS resolver on its own, a wide range opens port 53 to everything in it" $c) -}}
+{{- else if and (not (contains ":" $c)) (lt $bits 24) -}}
+{{- fail (printf "builder.networkPolicy.dns.cidrs: %q is too wide (IPv4 prefix must be /24 or longer): list each DNS resolver on its own, a wide range opens port 53 to everything in it" $c) -}}
 {{- end -}}
 {{- $c -}}
 {{- end }}

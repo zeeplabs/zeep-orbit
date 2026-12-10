@@ -12,8 +12,8 @@ package builder
 // wrapped: it must reach the registry proxy.
 //
 // This is defense in depth, NOT network isolation: Landlock's network rules
-// cover TCP only. UDP (including DNS), ICMP and Unix sockets are untouched, so
-// a step can still send UDP datagrams, and the platform's network isolation
+// cover TCP only. Every other protocol is untouched (UDP including DNS, SCTP,
+// ICMP, Unix sockets), so a step can still send UDP datagrams, and the platform's network isolation
 // and the network self-test (netcheck.go) stay necessary. A project whose
 // lint or build fetches from the network at step time (for example a Vite
 // plugin that downloads a font) fails with EACCES instead of working, which
@@ -112,6 +112,13 @@ type OfflineConfig struct {
 
 // defaultOfflineHelper re-executes the running binary.
 const defaultOfflineHelper = "/proc/self/exe"
+
+// offlineUnavailableMsg is shown to the model. Like registryUnreachableMsg it
+// says this is the environment's problem and tells the model to stop, so it
+// does not burn turns retrying typecheck, lint and build.
+const offlineUnavailableMsg = "This environment requires the code steps to run without network access (BUILDER_OFFLINE_STEPS=on), but this host cannot restrict the network. " +
+	"This is an infrastructure problem, not a problem with the project code. " +
+	"Do not retry, do not change any file and do not try other build steps: tell the user that the operator must run the builder on a Linux kernel with Landlock network rules (6.7 or newer) or set BUILDER_OFFLINE_STEPS to auto or off."
 
 // ErrOfflineUnavailable is returned by the typecheck, lint and build steps
 // when BUILDER_OFFLINE_STEPS=on and the host cannot restrict the network.
@@ -267,7 +274,7 @@ func (e *Executor) offlineWrap(bin string, args []string) (string, []string, err
 	switch e.cfg.Offline.Mode {
 	case OfflineOn:
 		if e.cfg.Offline.Status.State != OfflineStateActive {
-			return "", nil, &OpError{Err: ErrOfflineUnavailable, Msg: "offline steps are required (BUILDER_OFFLINE_STEPS=on) but this host cannot restrict the network"}
+			return "", nil, &OpError{Err: ErrOfflineUnavailable, Msg: offlineUnavailableMsg}
 		}
 	case OfflineAuto:
 		if e.cfg.Offline.Status.State != OfflineStateActive {

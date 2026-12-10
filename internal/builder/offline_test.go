@@ -143,6 +143,12 @@ func TestExecutor_OfflineModes(t *testing.T) {
 				if !errors.Is(err, ErrOfflineUnavailable) {
 					t.Fatalf("%s with status %+v: err = %v, want ErrOfflineUnavailable", step, st, err)
 				}
+				// The model sees this message: it must tell it to stop and report, not retry.
+				for _, want := range []string{"Do not retry", "tell the user", "infrastructure problem"} {
+					if !strings.Contains(err.Error(), want) {
+						t.Fatalf("%s: message %q lacks %q", step, err.Error(), want)
+					}
+				}
 			}
 			if _, err := f.ex.Run(context.Background(), f.root, StepInstall, ""); err != nil {
 				t.Fatalf("install must still run: %v", err)
