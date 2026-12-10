@@ -2514,6 +2514,11 @@ export interface BuilderPreviewToken {
   expires_at: string
   /** The iframe src: same-origin path ending in /p/<token>/ (the token is in the path, not a cookie). Mint a new one before expires_at (10 minutes). */
   url: string
+  /**
+   * False when the builder has no preview for the session (its workspace was lost): ask for a
+   * rebuild instead of loading the iframe. Absent on an older server, which means available.
+   */
+  available?: boolean
 }
 
 /** Body of POST /builder/sessions/{id}/publish. Optional; lowercase DNS label. */
@@ -3779,6 +3784,22 @@ export function useRevertBuilderSession(
     },
     onError: (error) => {
       toast.error(error.message)
+    },
+  })
+}
+
+/**
+ * Queues a turn that rebuilds the preview (restores the workspace if the builder lost it, then
+ * installs and builds, with no model call). 409 when a turn is already in progress. No toast: the
+ * preview panel shows the state itself.
+ */
+export function useRebuildBuilderPreview(sessionId: string): UseMutationResult<BuilderTurn, Error, void> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () =>
+      apiFetch<BuilderTurn>(`${builderSessionPath(sessionId)}/preview/rebuild`, { method: 'POST' }),
+    onSuccess: () => {
+      invalidateBuilderSession(qc, sessionId)
     },
   })
 }

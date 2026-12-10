@@ -9,6 +9,14 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.14.0] — 2026-12-10
+
+### Added
+
+- **AI builder: the preview is rebuilt after the builder loses its workspace.** The preview is derived data kept in the builder's workspace and only the code is snapshotted, so a builder restart without a persistent `/work` (as on platforms that mount no volume there) left the preview blank until you asked the assistant to build again. Now the preview-token response says whether a preview exists (`available`), and the panel asks for one rebuild: a new `rebuild_preview` turn that restores the workspace if needed, installs and builds, with no model call, no commit and no tokens. `POST /api/builder/sessions/{id}/preview/rebuild` (`202`, `409` when a turn is running or there is nothing to restore from). A failed rebuild shows the error and a **Rebuild preview** button instead of retrying on its own. A persistent `/work` volume still avoids the wait.
+
+- **AI builder: view the preview in full screen.** The preview panel has a "View full screen" button that expands it over the whole dashboard (`Esc` or the same button to leave). On a small monitor the generated app now gets the real screen width instead of falling back to its mobile layout. It is an in-page overlay, so the running preview keeps its state and the sandbox is unchanged.
+
 ## [1.13.0] — 2026-12-10
 
 Security release for per-app Google sign-in, plus builder network isolation checks. **Read the first section before upgrading if any app uses Google sign-in with a `redirect` parameter.**
