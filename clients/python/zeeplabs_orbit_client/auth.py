@@ -18,7 +18,7 @@ class AuthClient:
             body={"email": email, "password": password},
             authenticated=False,
         )
-        return AuthResponse(**data)
+        return AuthResponse.from_dict(data)
 
     def register(self, email: str, password: str, name: Optional[str] = None) -> AuthResponse:
         body: dict[str, Any] = {"email": email, "password": password}
@@ -29,7 +29,7 @@ class AuthClient:
             body=body,
             authenticated=False,
         )
-        return AuthResponse(**data)
+        return AuthResponse.from_dict(data)
 
     def me(self) -> AuthUser:
         data = self._client._request("GET", self._path("me"))
