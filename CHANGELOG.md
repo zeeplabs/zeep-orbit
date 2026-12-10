@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **CI runs the Python SDK tests** (`python -m unittest discover -s tests` in `clients/python`, Python 3.9 and 3.12). They were never run in CI. (#161)
+
 ### Fixed
 
 - **Python SDK: `auth.me()` and `auth.update_me()` no longer crash on any server version.** `/{app}/auth/me` returns `created_at`, `updated_at`, `email_confirmed_at` and `last_sign_in_at` (since before 1.12.0) and, since 1.13.0, `role`, but `AuthUser` had none of them and was built with `AuthUser(**data)`, so the first unknown key raised `TypeError: __init__() got an unexpected keyword argument 'created_at'`. `AuthUser` now has those five optional fields and is built through `AuthUser.from_dict`, which ignores keys it doesn't know, so a future field on the server doesn't break it again. Other SDKs already ignored unknown fields. (#155)
