@@ -387,12 +387,17 @@ func (s *httpSandbox) Health(ctx context.Context) (Health, error) {
 	if err := s.doJSON(req, maxSmallResponse, &resp); err != nil {
 		return Health{}, err
 	}
+	iso := IsolationUnverified
+	if resp.NetworkIsolation != nil {
+		iso = ParseNetworkIsolation(resp.NetworkIsolation.State)
+	}
 	return Health{
 		Active:                 resp.Active,
 		Capacity:               resp.Capacity,
 		Version:                resp.Version,
 		DefaultTemplateVersion: resp.DefaultTemplateVersion,
 		SiteTemplateVersion:    resp.SiteTemplateVersion,
+		NetworkIsolation:       iso,
 	}, nil
 }
 

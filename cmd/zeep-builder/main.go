@@ -13,6 +13,13 @@
 //	BUILDER_NPM_REGISTRY         registry URL handed to npm (the registry proxy)
 //	BUILDER_NPM_CACHE            shared npm cache (default "<work dir>/.npm-cache")
 //	BUILDER_HOME                 HOME of build steps (default "/tmp")
+//
+// Network self-test (reported in GET /v1/health; none of these reaches build steps):
+//
+//	BUILDER_CANARY_PUBLIC_ADDR     public canary host:port (default "1.1.1.1:443"; "off" or empty disables)
+//	BUILDER_CANARY_ORBIT_ADDR      Orbit Service host:port canary (default: none)
+//	BUILDER_CANARY_EXTRA_ADDRS     comma separated extra host:port canaries (default: none)
+//	BUILDER_NETWORK_CHECK_INTERVAL period between checks (default "5m", minimum "30s")
 package main
 
 import (
@@ -169,7 +176,22 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("executor: %w", err)
 	}
+	// Network self-test: observes, from this container, whether the platform
+	// really isolates the builder (see internal/builder/netcheck.go). It starts
+	// as "unverified" until the first check finishes, so it never delays start-up.
+	netCfg, err := loadNetCheckConfig(os.LookupEnv, cfg.npmRegistry)
+	if err != nil {
+		return err
+	}
+	netCfg.Logger = logger
+	netCheck, err := builder.NewNetChecker(netCfg)
+	if err != nil {
+		return fmt.Errorf("network self-test: %w", err)
+	}
+	go netCheck.Run(ctx)
+
 	api, err := builder.NewServer(builder.ServerConfig{
+		NetCheck:          netCheck,
 		WorkDir:           cfg.workDir,
 		TemplatesDir:      cfg.templatesDir,
 		Signer:            signer,
