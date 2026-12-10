@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.13.0] — 2026-12-10
+
+Security release for per-app Google sign-in, plus builder network isolation checks. **Read the first section before upgrading if any app uses Google sign-in with a `redirect` parameter.**
+
 ### Read before upgrading
 
 - **Google sign-in now refuses `redirect` URLs that are not on the app's allowlist.** An empty list refuses every `redirect`; logins without `redirect` (token returned as JSON) are unchanged. The **Allowed redirect URLs** field only exists after the upgrade, so pick one:
