@@ -192,6 +192,15 @@ builder:
   # false (default): the result is only reported. true: Orbit refuses new
   # sessions and turns (not running ones) unless the result is "verified".
   requireNetworkIsolation: false
+  # Offline code steps (defense in depth, not network isolation): typecheck,
+  # lint and build run with TCP connect and bind restricted by Landlock, so code
+  # the agent wrote cannot open a TCP connection from those steps. UDP (DNS),
+  # ICMP and Unix sockets are NOT covered. Needs a Linux kernel with Landlock
+  # network rules (6.7+); install still reaches the registry proxy.
+  #   ""/off (default): unchanged.  auto: use it where the kernel supports it.
+  #   on: required; the three steps fail where it is unavailable.
+  # A project whose lint or build fetches from the network breaks with EACCES.
+  offlineSteps: ""
   networkCheck:
     publicAddr: ""              # empty = 1.1.1.1:443; "off" disables the public canary
     extraAddrs: []              # extra host:port canaries that must be unreachable

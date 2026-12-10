@@ -75,6 +75,9 @@ services:
       # Compose interpolates inactive profiles too. The daemon itself refuses
       # to boot with a missing or short (< 16 bytes) secret.
       BUILDER_SHARED_SECRET: ${BUILDER_SHARED_SECRET:-}
+      # off (default), auto or on: run typecheck, lint and build without TCP
+      # (Landlock; see docs "Offline code steps").
+      BUILDER_OFFLINE_STEPS: ${BUILDER_OFFLINE_STEPS:-}
       BUILDER_WORK_DIR: /work
       BUILDER_TEMPLATES_DIR: /opt/templates
       BUILDER_NPM_REGISTRY: http://registry-proxy:4873

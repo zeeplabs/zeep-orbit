@@ -3,6 +3,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/zeeplabs/zeep-orbit/internal/builder"
 )
 
 func envMap(m map[string]string) func(string) string {
@@ -56,6 +58,7 @@ func TestLoadConfigRejectsBadValuesWithoutEchoingThem(t *testing.T) {
 		{"capacity text", func(m map[string]string) { m["BUILDER_MAX_ACTIVE_SESSIONS"] = "many" }, "BUILDER_MAX_ACTIVE_SESSIONS"},
 		{"registry scheme", func(m map[string]string) { m["BUILDER_NPM_REGISTRY"] = "ftp://user:hunter2@host/" }, "BUILDER_NPM_REGISTRY"},
 		{"relative home", func(m map[string]string) { m["BUILDER_HOME"] = "relative" }, "BUILDER_HOME"},
+		{"offline steps value", func(m map[string]string) { m["BUILDER_OFFLINE_STEPS"] = "maybe-hunter2" }, "BUILDER_OFFLINE_STEPS"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -74,5 +77,14 @@ func TestLoadConfigRejectsBadValuesWithoutEchoingThem(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLoadConfigOfflineSteps(t *testing.T) {
+	for in, want := range map[string]builder.OfflineMode{"": builder.OfflineOff, "off": builder.OfflineOff, "auto": builder.OfflineAuto, "on": builder.OfflineOn} {
+		cfg, err := loadConfig(envMap(map[string]string{"BUILDER_SHARED_SECRET": testSecret, "BUILDER_OFFLINE_STEPS": in}))
+		if err != nil || cfg.offlineSteps != want {
+			t.Fatalf("BUILDER_OFFLINE_STEPS=%q: mode %q, err %v; want %q", in, cfg.offlineSteps, err, want)
+		}
 	}
 }

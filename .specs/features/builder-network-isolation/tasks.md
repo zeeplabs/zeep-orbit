@@ -25,7 +25,7 @@ Each PR targets `develop`, is small, carries its own tests, docs (EN + pt-BR) an
 | PR-1 | `fix/builder-netpol-dns-cidrs` | T3 | **Kubernetes only** | none | Chart + Kustomize comment + docs. Smallest, highest value for the EKS case. |
 | PR-2 | `feat/builder-scheduling-values` | T4 | **Kubernetes only** | none | Chart only + docs. Touches `builder.yaml`, `registry-proxy.yaml`, `values.yaml`. |
 | PR-3 | `feat/builder-network-selftest` | T1 | **platform-independent** (Go in the builder + Orbit; no per-platform code). Manifest env wiring for Helm, Kustomize, Compose only | none (merge after PR-1/PR-2 to avoid textual conflicts in `builder.yaml`/`values.yaml`) | Go (builder + Orbit), UI, manifest env, docs. Largest. |
-| PR-4 | `feat/builder-offline-steps` | T2b (Landlock) | any Linux host, kernel-dependent | decision Q1, PR-3 (health contract) | **Only if approved.** Default off. |
+| PR-4 | `feat/builder-offline-steps` | T2b (Landlock) | any Linux host, kernel-dependent | decision Q1, PR-3 (health contract) | **Approved (Q1) and implemented.** Default off. |
 | PR-5 | `docs/builder-netpol-alternatives` | T5 | Kubernetes (Cilium/Calico/AWS CRDs) | PR-1..PR-3 | Optional; only tested material, rest documented as unverified. |
 
 Suggested merge order: PR-0, PR-1, PR-2, PR-3, then PR-4/PR-5.

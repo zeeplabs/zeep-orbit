@@ -267,6 +267,10 @@ type HealthResponse struct {
 	// netcheck.go). Absent when the builder runs no self-test (an older
 	// builder): Orbit then treats the isolation as unverified.
 	NetworkIsolation *NetworkIsolationHealth `json:"network_isolation,omitempty"`
+	// OfflineSteps is the state of the offline code steps (BUILDER_OFFLINE_STEPS):
+	// "off", "active" or "unavailable". Absent when the server was built without
+	// it. It carries no path and no kernel detail.
+	OfflineSteps string `json:"offline_steps,omitempty"`
 }
 
 // NetworkIsolationHealth is the part of GET /v1/health that carries the
@@ -308,6 +312,9 @@ type ServerConfig struct {
 	// NetCheck is the network self-test whose result health reports. Optional:
 	// without it health carries no network_isolation field.
 	NetCheck *NetChecker
+	// Offline is the resolved state of the offline code steps, reported by
+	// health. The zero value is not reported.
+	Offline OfflineStatus
 	// Logger receives one line per request (default slog.Default()).
 	Logger *slog.Logger
 }
@@ -328,6 +335,7 @@ type Server struct {
 	capacity     int
 	version      string
 	netCheck     *NetChecker
+	offline      OfflineStatus
 	log          *slog.Logger
 
 	active     *activeTracker
@@ -378,6 +386,7 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		capacity:     capacity,
 		version:      version,
 		netCheck:     cfg.NetCheck,
+		offline:      cfg.Offline,
 		log:          logger,
 		active:       &activeTracker{capacity: capacity, counts: make(map[string]int)},
 		// Init cap: all file bytes plus a tar header and padding (up to 1 KiB)
@@ -713,6 +722,9 @@ func mapError(err error) (status int, code, msg string) {
 		// (so it stops and tells the user) instead of treating it as a builder
 		// outage. The details are logged by fail.
 		{ErrRegistryUnreachable, http.StatusFailedDependency, "registry_unreachable"},
+		// Same reasoning: BUILDER_OFFLINE_STEPS=on on a host that cannot
+		// restrict the network is an environment problem, not the model's.
+		{ErrOfflineUnavailable, http.StatusFailedDependency, "offline_unavailable"},
 		{ErrInvalidPreviewBase, http.StatusUnprocessableEntity, "invalid_preview_base"},
 		{ErrInvalidSHA, http.StatusUnprocessableEntity, "invalid_sha"},
 		{ErrUnknownCommit, http.StatusUnprocessableEntity, "unknown_commit"},
@@ -878,6 +890,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, _ *http.Request, _ *call) {
 		Version:                s.version,
 		DefaultTemplateVersion: s.templateVersion(filepath.Join(s.templatesDir, DefaultTemplateName)),
 		SiteTemplateVersion:    s.templateVersion(filepath.Join(s.templatesDir, SiteTemplateName)),
+	}
+	if s.offline.State != "" {
+		resp.OfflineSteps = string(s.offline.State)
 	}
 	if s.netCheck != nil {
 		st := s.netCheck.Status()
