@@ -276,6 +276,8 @@ func (r *run) run(ctx context.Context) (*outcome, error) {
 		return r.runRevert(ctx)
 	case store.KindAttachBackend:
 		return r.runAttach(ctx)
+	case store.KindRebuildPreview:
+		return r.runRebuild(ctx)
 	default:
 		return &outcome{status: store.TurnFailed, code: CodeUnsupportedTurn}, nil
 	}

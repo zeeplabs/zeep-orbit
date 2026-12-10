@@ -307,6 +307,9 @@ export function summarizeBuild(events: BuilderEvent[]): BuildSummary {
         state = 'building'
         break
       case 'build_succeeded':
+        // An install produces no dist/: a rebuild of a lost workspace would reload the iframe
+        // before there is anything to show. The build step that follows reloads it.
+        if (event.payload.step === 'install') break
         state = 'succeeded'
         reloadId = Math.max(reloadId, event.id)
         break

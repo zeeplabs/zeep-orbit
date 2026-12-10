@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Icon } from '@/components/ui/icon'
 import { EmptyState, ErrorState } from '@/components/patterns/states'
 import { StatusPill } from '@/components/patterns/StatusPill'
-import { useBuilderPreviewToken } from '@/lib/api'
+import { useBuilderPreviewToken, useRebuildBuilderPreview } from '@/lib/api'
 import { isSameOriginPath, type BuildSummary } from './builderModel'
 
 /**
@@ -20,10 +20,14 @@ const TOKEN_REFRESH_MARGIN_MS = 60_000
 const TOKEN_MIN_REMAINING_MS = 90_000
 /** Used only if the server's expires_at cannot be parsed. */
 const TOKEN_FALLBACK_TTL_MS = 9 * 60_000
+/** A rebuild turn is bounded to 10 minutes server side; give up waiting a little after that. */
+const REBUILD_GIVE_UP_MS = 11 * 60_000
 
 interface PreviewToken {
   url: string
   expiresAt: number
+  /** The builder has a preview to serve. False means its workspace was lost. */
+  available: boolean
 }
 
 interface PreviewPanelProps {
@@ -37,16 +41,24 @@ interface PreviewPanelProps {
 export function PreviewPanel({ sessionId, archived, build, eventsLoading }: PreviewPanelProps) {
   const { t } = useTranslation()
   const { mutateAsync: mintToken } = useBuilderPreviewToken(sessionId)
+  const { mutateAsync: rebuild } = useRebuildBuilderPreview(sessionId)
 
   const mintRef = useRef(mintToken)
+  const rebuildRef = useRef(rebuild)
   useEffect(() => {
     mintRef.current = mintToken
-  }, [mintToken])
+    rebuildRef.current = rebuild
+  }, [mintToken, rebuild])
 
   const tokenRef = useRef<PreviewToken | null>(null)
   const loadSeq = useRef(0)
   const [expiresAt, setExpiresAt] = useState<number | null>(null)
-  const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle')
+  const [phase, setPhase] = useState<'idle' | 'loading' | 'ready' | 'error' | 'rebuilding' | 'rebuildError'>('idle')
+  // The panel asks for one automatic rebuild per visit: a session whose build always fails must
+  // not loop. The manual button is always allowed.
+  const autoRebuildTried = useRef(false)
+  const rebuilding = useRef(false)
+  const sawBuilding = useRef(false)
   // `key` remounts the iframe, which is what forces a reload even when the src is unchanged.
   const [frame, setFrame] = useState<{ src: string; key: number } | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -65,26 +77,57 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
     const token = {
       url: res.url,
       expiresAt: Number.isNaN(parsed) ? Date.now() + TOKEN_FALLBACK_TTL_MS : parsed,
+      available: res.available !== false,
     }
     tokenRef.current = token
     setExpiresAt(token.expiresAt)
     return token
   }, [])
 
-  const load = useCallback(async () => {
-    const seq = ++loadSeq.current
-    setPhase('loading')
-    try {
-      const token = await ensureToken()
-      if (seq !== loadSeq.current) return
-      setFrame((prev) => ({ src: token.url, key: (prev?.key ?? 0) + 1 }))
-      setLoaded(false)
-      setPhase('ready')
-    } catch {
-      // useBuilderPreviewToken already toasted a server failure.
-      if (seq === loadSeq.current) setPhase('error')
+  const startRebuild = useCallback(async (manual: boolean) => {
+    if (rebuilding.current) return
+    if (!manual && autoRebuildTried.current) {
+      setPhase('rebuildError')
+      return
     }
-  }, [ensureToken])
+    autoRebuildTried.current = true
+    rebuilding.current = true
+    sawBuilding.current = false
+    setPhase('rebuilding')
+    try {
+      await rebuildRef.current()
+      // The token minted before says "no preview": the next load must ask again.
+      tokenRef.current = null
+      setExpiresAt(null)
+    } catch {
+      rebuilding.current = false
+      setPhase('rebuildError')
+    }
+  }, [])
+
+  const load = useCallback(
+    async (manual = false) => {
+      const seq = ++loadSeq.current
+      // A rebuild is running: its build events call load() again when there is something to show.
+      if (!rebuilding.current) setPhase('loading')
+      try {
+        const token = await ensureToken()
+        if (seq !== loadSeq.current) return
+        if (!token.available) {
+          await startRebuild(manual)
+          return
+        }
+        rebuilding.current = false
+        setFrame((prev) => ({ src: token.url, key: (prev?.key ?? 0) + 1 }))
+        setLoaded(false)
+        setPhase('ready')
+      } catch {
+        // useBuilderPreviewToken already toasted a server failure.
+        if (seq === loadSeq.current) setPhase('error')
+      }
+    },
+    [ensureToken, startRebuild],
+  )
 
   // Load on the first successful build and reload on every new one. build.reloadId is the id of
   // the newest build event, so a poll that brings nothing new does not touch the iframe.
@@ -92,6 +135,25 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
   useEffect(() => {
     if (autoLoad) void load()
   }, [autoLoad, build.reloadId, load])
+
+  // While a rebuild runs, a build that fails ends the wait. Ignore the failure of an earlier build
+  // that is still the latest event until this rebuild's own build has started.
+  useEffect(() => {
+    if (phase !== 'rebuilding') return
+    if (build.state === 'building') sawBuilding.current = true
+    else if (sawBuilding.current && build.state === 'failed') {
+      rebuilding.current = false
+      setPhase('rebuildError')
+    }
+  }, [phase, build.state])
+  useEffect(() => {
+    if (phase !== 'rebuilding') return
+    const id = window.setTimeout(() => {
+      rebuilding.current = false
+      setPhase('rebuildError')
+    }, REBUILD_GIVE_UP_MS)
+    return () => window.clearTimeout(id)
+  }, [phase])
 
   // Keep a fresh token ready so a reload never waits on (or fails with) an expired one. This
   // does not navigate the iframe, so the running preview keeps its state.
@@ -131,9 +193,9 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
     if (archived) setExpanded(false)
   }, [archived])
 
-  const visibleFrame = !archived && phase !== 'error' ? frame : null
+  const visibleFrame = !archived && phase !== 'error' && phase !== 'rebuildError' ? frame : null
   const showFrame = visibleFrame !== null
-  const showOverlay = phase === 'loading' || (showFrame && !loaded)
+  const showOverlay = phase === 'loading' || phase === 'rebuilding' || (showFrame && !loaded)
   // Between the render that sees the first build and the effect that starts loading it.
   const starting = autoLoad && phase === 'idle'
 
@@ -163,8 +225,8 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
           variant="ghost"
           size="sm"
           className="ml-auto gap-1.5"
-          disabled={archived || phase === 'loading'}
-          onClick={() => void load()}
+          disabled={archived || phase === 'loading' || phase === 'rebuilding'}
+          onClick={() => void load(true)}
         >
           <Icon name="refresh" size={15} />
           {t('builder.page.preview.reload')}
@@ -202,6 +264,12 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
             title={t('builder.page.preview.error')}
             action={{ label: t('builder.page.retry'), onClick: () => void load() }}
           />
+        ) : phase === 'rebuildError' ? (
+          <ErrorState
+            title={t('builder.page.preview.rebuildError')}
+            description={t('builder.page.preview.rebuildErrorDesc')}
+            action={{ label: t('builder.page.preview.rebuild'), onClick: () => void startRebuild(true) }}
+          />
         ) : visibleFrame ? (
           <iframe
             key={visibleFrame.key}
@@ -228,7 +296,16 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
             style={{ background: 'color-mix(in srgb, var(--surface) 70%, transparent)', color: 'var(--text-secondary)' }}
           >
             <Icon name="progress_activity" size={16} className="animate-spin" />
-            {t('builder.page.preview.loading')}
+            {phase === 'rebuilding' ? (
+              <span className="flex flex-col items-center gap-1 text-center">
+                <span>{t('builder.page.preview.rebuilding')}</span>
+                <span className="text-[12px]" style={{ color: 'var(--text-tertiary)' }}>
+                  {t('builder.page.preview.rebuildingDesc')}
+                </span>
+              </span>
+            ) : (
+              t('builder.page.preview.loading')
+            )}
           </div>
         )}
       </div>
