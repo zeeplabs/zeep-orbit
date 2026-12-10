@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 import { Icon } from '@/components/ui/icon'
 import { EmptyState, ErrorState } from '@/components/patterns/states'
 import { StatusPill } from '@/components/patterns/StatusPill'
-import { useBuilderPreviewToken, useRebuildBuilderPreview } from '@/lib/api'
+import { ApiError, useBuilderPreviewToken, useRebuildBuilderPreview } from '@/lib/api'
 import { isSameOriginPath, type BuildSummary } from './builderModel'
 
 /**
@@ -99,7 +99,15 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
       // The token minted before says "no preview": the next load must ask again.
       tokenRef.current = null
       setExpiresAt(null)
-    } catch {
+    } catch (err) {
+      // A turn is already running (the assistant is working): its build brings the preview, so
+      // keep waiting instead of showing an error. Anything else, including "nothing to rebuild
+      // from", is a failure the user can retry.
+      if (err instanceof ApiError && err.status === 409 && err.reason === 'turn_active') {
+        tokenRef.current = null
+        setExpiresAt(null)
+        return
+      }
       rebuilding.current = false
       setPhase('rebuildError')
     }
@@ -280,7 +288,7 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
             onLoad={() => setLoaded(true)}
             className="absolute inset-0 h-full w-full border-0 bg-white"
           />
-        ) : !eventsLoading && phase !== 'loading' && !starting ? (
+        ) : !eventsLoading && phase !== 'loading' && phase !== 'rebuilding' && !starting ? (
           <EmptyState
             icon="web"
             title={t('builder.page.preview.emptyTitle')}

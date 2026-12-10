@@ -21,6 +21,13 @@ import (
 // builderNothingToRebuildMsg is the 409 body when the session has no snapshot.
 const builderNothingToRebuildMsg = "no build to restore the preview from"
 
+// Reasons of the 409 answers, so the UI can tell "wait, a turn is running" (its
+// build will bring the preview) from "there is nothing to rebuild from".
+const (
+	rebuildReasonTurnActive       = "turn_active"
+	rebuildReasonNothingToRebuild = "nothing_to_rebuild"
+)
+
 // previewProbeTimeout bounds the "is there a preview" check that rides on the
 // preview-token request, so a slow builder never delays the iframe.
 const previewProbeTimeout = 5 * time.Second
@@ -28,7 +35,7 @@ const previewProbeTimeout = 5 * time.Second
 // RebuildPreview handles POST /dashboard/api/builder/sessions/{id}/preview/rebuild:
 // 202 with the new turn, 409 when a turn is already in progress (a rebuild
 // included, so the request is idempotent) or the session has nothing to rebuild
-// from, 404 for a session that is not the caller's or is archived, 503 when the
+// from (the body's `reason` says which: turn_active or nothing_to_rebuild), 404 for a session that is not the caller's or is archived, 503 when the
 // builder is unavailable.
 func (h *BuilderHandler) RebuildPreview(w http.ResponseWriter, r *http.Request) {
 	user, sess, ok := h.ownedSession(w, r, false)
@@ -40,8 +47,12 @@ func (h *BuilderHandler) RebuildPreview(w http.ResponseWriter, r *http.Request) 
 	}
 
 	turn, err := h.store.CreateRebuildTurn(r.Context(), user.ID, sess.ID)
-	if errors.Is(err, store.ErrNothingToRebuild) {
-		h.writeError(w, http.StatusConflict, builderNothingToRebuildMsg)
+	switch {
+	case errors.Is(err, store.ErrNothingToRebuild):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": builderNothingToRebuildMsg, "reason": rebuildReasonNothingToRebuild})
+		return
+	case errors.Is(err, store.ErrTurnActive):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": builderTurnActiveMsg, "reason": rebuildReasonTurnActive})
 		return
 	}
 	if !h.turnCreated(w, r, turn, err) {
