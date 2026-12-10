@@ -109,7 +109,8 @@ jobs:
 
   python-sdk:
     name: Python SDK (${{ matrix.python }})
-    runs-on: ubuntu-latest
+    # Pinned: setup-python has no Python 3.9 build for ubuntu-latest (26.04).
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     strategy:
       fail-fast: false
