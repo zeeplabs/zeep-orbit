@@ -1,6 +1,6 @@
 # Builder network isolation: validation of T1 (self-test)
 
-Scope: PR-3 (T1, the platform-independent network self-test). T3 and T4 are validated in their own PRs; T2b (Landlock) is not implemented.
+Scope: PR-3 (T1, the platform-independent network self-test), and, in the last section, PR-4 (T2b, Landlock offline steps). T3 and T4 are validated in their own PRs.
 
 ## What was run
 
