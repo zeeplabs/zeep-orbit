@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **AI builder: view the preview in full screen.** The preview panel has a "View full screen" button that expands it over the whole dashboard (`Esc` or the same button to leave). On a small monitor the generated app now gets the real screen width instead of falling back to its mobile layout. It is an in-page overlay, so the running preview keeps its state and the sandbox is unchanged.
+
 ## [1.13.0] — 2026-12-10
 
 Security release for per-app Google sign-in, plus builder network isolation checks. **Read the first section before upgrading if any app uses Google sign-in with a `redirect` parameter.**

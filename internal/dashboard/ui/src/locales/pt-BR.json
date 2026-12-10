@@ -1745,6 +1745,8 @@
   "builder.page.preview.title": "Pré-visualização",
   "builder.page.preview.frameTitle": "Pré-visualização ao vivo do app gerado",
   "builder.page.preview.reload": "Recarregar pré-visualização",
+  "builder.page.preview.fullscreen": "Ver em tela cheia",
+  "builder.page.preview.exitFullscreen": "Sair da tela cheia",
   "builder.page.preview.loading": "Carregando pré-visualização...",
   "builder.page.preview.emptyTitle": "Ainda sem pré-visualização",
   "builder.page.preview.emptyDesc": "A pré-visualização aparece depois do primeiro build bem-sucedido.",
