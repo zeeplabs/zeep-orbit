@@ -13,6 +13,17 @@
 //	BUILDER_NPM_REGISTRY         registry URL handed to npm (the registry proxy)
 //	BUILDER_NPM_CACHE            shared npm cache (default "<work dir>/.npm-cache")
 //	BUILDER_HOME                 HOME of build steps (default "/tmp")
+//
+// Offline code steps (typecheck, lint and build without TCP, via Landlock):
+//
+//	BUILDER_OFFLINE_STEPS        off (default), auto or on; see docs, "Offline code steps"
+//
+// Network self-test (reported in GET /v1/health; none of these reaches build steps):
+//
+//	BUILDER_CANARY_PUBLIC_ADDR     public canary host:port (default "1.1.1.1:443"; "off" or empty disables)
+//	BUILDER_CANARY_ORBIT_ADDR      Orbit Service host:port canary (default: none)
+//	BUILDER_CANARY_EXTRA_ADDRS     comma separated extra host:port canaries (default: none)
+//	BUILDER_NETWORK_CHECK_INTERVAL period between checks (default "5m", minimum "30s")
 package main
 
 import (
@@ -59,9 +70,21 @@ type config struct {
 	npmRegistry  string
 	npmCache     string
 	home         string
+	offlineSteps builder.OfflineMode
 }
 
 func main() {
+	// Helper entries of the offline code steps (see internal/builder/offline.go).
+	// They run before anything reads the environment: the helper is exec'd by
+	// the executor and must never see BUILDER_SHARED_SECRET.
+	if len(os.Args) > 1 {
+		switch os.Args[1] {
+		case "sandbox-exec":
+			os.Exit(builder.RunSandboxExec(os.Args[2:]))
+		case "netprobe":
+			os.Exit(builder.RunNetProbe(os.Args[2:]))
+		}
+	}
 	if err := run(); err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
@@ -116,6 +139,9 @@ func loadConfig(getenv func(string) string) (config, error) {
 		}
 		cfg.maxSessions = n
 	}
+	if cfg.offlineSteps, err = builder.ParseOfflineMode(getenv("BUILDER_OFFLINE_STEPS")); err != nil {
+		return config{}, err
+	}
 	if cfg.npmRegistry != "" {
 		u, err := url.Parse(cfg.npmRegistry)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -160,16 +186,45 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("git: %w", err)
 	}
+	// Offline code steps: typecheck, lint and build run with TCP connect and
+	// bind restricted (Landlock) when the host supports it. Probed once, with a
+	// real loopback self-test, and logged once with the reason.
+	offline := builder.ProbeOffline(ctx, cfg.offlineSteps, "")
+	switch {
+	case offline.State == builder.OfflineStateActive:
+		logger.Info("offline code steps active: typecheck, lint and build run without TCP")
+	case offline.State == builder.OfflineStateUnavailable && cfg.offlineSteps == builder.OfflineOn:
+		logger.Error("offline code steps required but unavailable: the code steps will fail", "reason", offline.Reason)
+	case offline.State == builder.OfflineStateUnavailable:
+		logger.Warn("offline code steps unavailable: the code steps run without the TCP restriction", "reason", offline.Reason)
+	}
 	executor, err := builder.NewExecutor(builder.ExecConfig{
 		WorkDir:     cfg.workDir,
 		NpmRegistry: cfg.npmRegistry,
 		NpmCache:    cfg.npmCache,
 		Home:        cfg.home,
+		Offline:     builder.OfflineConfig{Mode: cfg.offlineSteps, Status: offline},
 	})
 	if err != nil {
 		return fmt.Errorf("executor: %w", err)
 	}
+	// Network self-test: observes, from this container, whether the platform
+	// really isolates the builder (see internal/builder/netcheck.go). It starts
+	// as "unverified" until the first check finishes, so it never delays start-up.
+	netCfg, err := loadNetCheckConfig(os.LookupEnv, cfg.npmRegistry)
+	if err != nil {
+		return err
+	}
+	netCfg.Logger = logger
+	netCheck, err := builder.NewNetChecker(netCfg)
+	if err != nil {
+		return fmt.Errorf("network self-test: %w", err)
+	}
+	go netCheck.Run(ctx)
+
 	api, err := builder.NewServer(builder.ServerConfig{
+		NetCheck:          netCheck,
+		Offline:           offline,
 		WorkDir:           cfg.workDir,
 		TemplatesDir:      cfg.templatesDir,
 		Signer:            signer,

@@ -105,6 +105,7 @@ func buildAuthRouter() http.Handler {
 		r.With(authJWTMiddleware()).Post("/logout", testH.Logout)
 		r.With(authJWTMiddleware()).Get("/me", testH.Me)
 		r.With(authJWTMiddleware()).Patch("/me", testH.UpdateMe)
+		r.With(authJWTMiddleware()).Put("/me", testH.UpdateMe)
 	})
 	return r
 }
@@ -125,7 +126,7 @@ func authJWTMiddleware() func(http.Handler) http.Handler {
 				return
 			}
 			raw := strings.TrimPrefix(header, "Bearer ")
-			claims, err := ParseJWT([]byte(app.Config.Auth.JWTSecret), raw)
+			claims, err := ParseUserJWT([]byte(app.Config.Auth.JWTSecret), raw)
 			if err != nil {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
 				return

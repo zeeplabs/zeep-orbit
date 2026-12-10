@@ -153,6 +153,33 @@ type Health struct {
 	// SiteTemplateVersion is the version of the template of a project with no
 	// backend; empty when the builder image has none.
 	SiteTemplateVersion string
+	// NetworkIsolation is the builder's network self-test result as of its last
+	// health answer. Never empty: an old builder that reports nothing, or any
+	// value this version does not know, is IsolationUnverified.
+	NetworkIsolation NetworkIsolation
+}
+
+// NetworkIsolation is the state of the builder's network self-test.
+type NetworkIsolation string
+
+const (
+	// IsolationVerified: none of the builder's configured canaries was reachable.
+	IsolationVerified NetworkIsolation = "verified"
+	// IsolationUnverified: the builder could not prove isolation (or reports nothing).
+	IsolationUnverified NetworkIsolation = "unverified"
+	// IsolationFailed: the builder reached something that must be blocked.
+	IsolationFailed NetworkIsolation = "failed"
+)
+
+// ParseNetworkIsolation maps the wire value to a NetworkIsolation; anything
+// unknown or empty is IsolationUnverified, never verified.
+func ParseNetworkIsolation(s string) NetworkIsolation {
+	switch NetworkIsolation(s) {
+	case IsolationVerified, IsolationFailed:
+		return NetworkIsolation(s)
+	default:
+		return IsolationUnverified
+	}
 }
 
 // Sandbox is the workspace the agent edits and builds in. Implementations

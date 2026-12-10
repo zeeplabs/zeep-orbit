@@ -181,9 +181,67 @@ builder:
     size: 10Gi
     storageClass: ""
     accessMode: ReadWriteOnce
+  # Network self-test. The builder checks, from its own container, whether the
+  # platform really isolates it: it tries to reach destinations that must be
+  # blocked (the public canary, the Orbit Service, any extras) and, as a
+  # positive control, the registry proxy. Orbit reports the result to
+  # superadmins in GET /dashboard/api/builder/status. "verified" only means
+  # the canaries were unreachable at the last check, not that nothing else is.
+  # Orbit does not create network isolation; see the Isolation model docs.
+  #
+  # false (default): the result is only reported. true: Orbit refuses new
+  # sessions and turns (not running ones) unless the result is "verified".
+  requireNetworkIsolation: false
+  # Offline code steps (defense in depth, not network isolation): typecheck,
+  # lint and build run with TCP connect and bind restricted by Landlock, so code
+  # the agent wrote cannot open a TCP connection from those steps. Every other
+  # protocol (UDP incl. DNS, SCTP, ICMP, Unix sockets) is NOT covered. Needs a
+  # Linux kernel with Landlock
+  # network rules (6.7+); install still reaches the registry proxy.
+  #   ""/off (default): unchanged.  auto: use it where the kernel supports it.
+  #   on: required; the three steps fail where it is unavailable.
+  # A project whose lint or build fetches from the network breaks with EACCES.
+  offlineSteps: ""
+  networkCheck:
+    publicAddr: ""              # empty = 1.1.1.1:443; "off" disables the public canary
+    extraAddrs: []              # extra host:port canaries that must be unreachable
+    interval: ""                # empty = 5m (minimum 30s)
   networkPolicy:
     enabled: true
+    # NetworkPolicy is only a declaration: if the cluster's CNI does not
+    # enforce it (observed on EKS Auto Mode) the builder is NOT isolated and
+    # nothing warns you. Test your cluster before enabling the builder.
+    dns:
+      # Extra DNS destinations for the builder and registry-proxy policies,
+      # as CIDRs, added next to the default peer (pods k8s-app=kube-dns in
+      # kube-system). Empty = unchanged. EKS Auto Mode has no kube-dns pods:
+      # its pods use a fixed resolver IP. Find yours with
+      #   kubectl exec <any pod> -- cat /etc/resolv.conf   (nameserver line)
+      # and list it as a /32, for example ["172.20.0.10/32"].
+      # UNVERIFIED: whether an ipBlock that matches a Service ClusterIP (as
+      # the resolver IP usually is) takes effect depends on the CNI's
+      # evaluation order (before or after Service translation). It was not
+      # tested on an enforcing CNI; check it on yours.
+      cidrs: []
+  # Scheduling of the builder pod. Empty = unchanged (default scheduler).
+  # Dedicated nodes with their own security group are the one isolation
+  # control here that does not depend on the CNI enforcing NetworkPolicy: pin
+  # the builder and the registry proxy to a node pool whose security group
+  # blocks your database and internal ports, and taint the pool so other pods
+  # stay off it. Mind the builder volume: the PVC is ReadWriteOnce and, on
+  # most clouds, bound to one zone. A node pool that does not cover the
+  # volume's zone leaves the builder pod Pending. Use the zone of the volume
+  # (or the pool's zones) in nodeSelector/affinity.
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  priorityClassName: ""         # optional; a high value can evict other pods
   registryProxy:
+    # Same four scheduling values for the registry proxy (empty = unchanged).
+    nodeSelector: {}
+    tolerations: []
+    affinity: {}
+    priorityClassName: ""
     image:
       repository: ghcr.io/zeeplabs/zeep-orbit-registry-proxy
       tag: ""

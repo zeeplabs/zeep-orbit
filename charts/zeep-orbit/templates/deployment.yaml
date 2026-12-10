@@ -78,6 +78,10 @@ spec:
                 secretKeyRef:
                   name: {{ include "zeep-orbit.builder.secretName" . }}
                   key: BUILDER_SHARED_SECRET
+            {{- if eq (toString .Values.builder.requireNetworkIsolation) "true" }}
+            - name: BUILDER_REQUIRE_NETWORK_ISOLATION
+              value: "true"
+            {{- end }}
             {{- end }}
 
           resources:

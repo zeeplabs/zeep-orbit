@@ -634,6 +634,8 @@ export const UNAVAILABLE_REASONS = [
   'model_not_in_catalog',
   'budget_not_configured',
   'builder_unreachable',
+  'network_isolation_unverified',
+  'network_isolation_failed',
 ] as const
 
 /** Maps a server code to a known i18n suffix, or `fallback` for an unknown/new code. */

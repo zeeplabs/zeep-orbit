@@ -7,6 +7,7 @@ import { ConfirmDialog } from '@/components/patterns/ConfirmDialog'
 import { EmptyState, ErrorState } from '@/components/patterns/states'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Icon } from '@/components/ui/icon'
+import { NetworkIsolationBanner } from '@/components/patterns/builder/NetworkIsolationBanner'
 import { BriefButton } from '@/components/patterns/builder/BriefDrawer'
 import { ChatPanel } from '@/components/patterns/builder/ChatPanel'
 import { AddBackendDialog } from '@/components/patterns/builder/AddBackendDialog'
@@ -224,6 +225,8 @@ export default function BuilderPage() {
           />
         }
       />
+
+      <NetworkIsolationBanner state={statusQuery.data?.network_isolation} />
 
       {(archived || unavailableText) && (
         <div

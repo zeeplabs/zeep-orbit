@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/zeeplabs/zeep-orbit/internal/config"
@@ -145,6 +146,19 @@ func TestGenerate_GoogleAuthEnabledExposesPaths(t *testing.T) {
 			t.Fatalf("expected path %q to be present when Google auth is enabled, got paths: %v", path, keysOf(spec.Paths))
 		}
 	}
+	login := spec.Paths["/myapp/auth/google/login"].Get
+	if _, ok := login.Responses["400"]; !ok {
+		t.Fatalf("expected /google/login to document the 400 for a disallowed redirect")
+	}
+	var redirectDoc string
+	for _, p := range login.Parameters {
+		if p.Name == "redirect" {
+			redirectDoc = p.Description
+		}
+	}
+	if !strings.Contains(redirectDoc, "redirect allowlist") {
+		t.Fatalf("expected the redirect parameter to mention the allowlist, got %q", redirectDoc)
+	}
 }
 
 // TestGenerate_GoogleAuthDisabledOmitsPaths is the negative control: no
@@ -250,4 +264,48 @@ func keysOf(m map[string]pathItem) []string {
 		keys = append(keys, k)
 	}
 	return keys
+}
+
+// Google-only apps have end users too (same _auth_users table), so the
+// spec must document /auth/me and /auth/logout for them, not only the
+// Google routes.
+func TestGenerate_GoogleOnlyAppDocumentsEndUserPaths(t *testing.T) {
+	app := &registry.App{
+		Config: config.AppConfig{Name: "myapp"},
+		AuthProviders: map[string]any{
+			"google": map[string]any{"enabled": true, "client_id": "abc"},
+		},
+	}
+	spec := GenerateForApp(app)
+	for _, path := range []string{"/myapp/auth/me", "/myapp/auth/logout"} {
+		if _, ok := spec.Paths[path]; !ok {
+			t.Fatalf("expected %q for a Google-only app, got paths: %v", path, keysOf(spec.Paths))
+		}
+	}
+	for _, path := range []string{"/myapp/auth/register", "/myapp/auth/login"} {
+		if _, ok := spec.Paths[path]; ok {
+			t.Fatalf("expected %q to be absent for a Google-only app", path)
+		}
+	}
+}
+
+// /me documents PUT (what the SDK clients send) and PATCH with distinct
+// operation ids, and the user schema carries the role.
+func TestGenerate_MeDocumentsPutPatchAndRole(t *testing.T) {
+	app := &registry.App{
+		Config: config.AppConfig{Name: "myapp", Auth: config.AuthConfig{Providers: config.AuthProviders{Email: true}}},
+	}
+	spec := GenerateForApp(app)
+	me, ok := spec.Paths["/myapp/auth/me"]
+	if !ok || me.Get == nil || me.Put == nil || me.Patch == nil {
+		t.Fatalf("/myapp/auth/me must document GET, PUT and PATCH, got %+v", me)
+	}
+	ids := map[string]bool{me.Get.OperationID: true, me.Put.OperationID: true, me.Patch.OperationID: true}
+	if len(ids) != 3 {
+		t.Fatalf("operation ids must be unique: %q %q %q", me.Get.OperationID, me.Put.OperationID, me.Patch.OperationID)
+	}
+	userSchema := me.Get.Responses["200"].Content["application/json"].Schema
+	if userSchema.Properties["role"].Type != "string" {
+		t.Fatalf("user schema must include role, got %+v", userSchema.Properties)
+	}
 }

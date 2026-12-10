@@ -523,6 +523,9 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 		r.With(AuthJWTMiddleware(reg)).Post("/logout", ah.Logout)
 		r.With(AuthJWTMiddleware(reg)).Get("/me", ah.Me)
 		r.With(AuthJWTMiddleware(reg)).Patch("/me", ah.UpdateMe)
+		// PUT is an alias of PATCH: every SDK client (Go, Python, TypeScript,
+		// Rust, Java, PHP) sends PUT for updateMe, which used to answer 405.
+		r.With(AuthJWTMiddleware(reg)).Put("/me", ah.UpdateMe)
 		r.With(ah.RateLimit).Post("/token/refresh", ah.TokenRefresh)
 		r.Get("/google/login", appGoogleH.Login)
 		r.Get("/google/callback", appGoogleH.Callback)

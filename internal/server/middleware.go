@@ -44,7 +44,9 @@ func AuthJWTMiddleware(reg *registry.Registry) func(http.Handler) http.Handler {
 			}
 			rawToken := strings.TrimPrefix(authHeader, "Bearer ")
 
-			claims, err := auth.ParseJWT([]byte(app.Config.Auth.JWTSecret), rawToken)
+			// ParseUserJWT: these routes act on an _auth_users row, so an
+			// app token (subject = app name) is not a valid caller.
+			claims, err := auth.ParseUserJWT([]byte(app.Config.Auth.JWTSecret), rawToken)
 			if err != nil {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
 				return

@@ -29,6 +29,7 @@ type specTag struct {
 type pathItem struct {
 	Get    *operation `json:"get,omitempty"`
 	Post   *operation `json:"post,omitempty"`
+	Put    *operation `json:"put,omitempty"`
 	Patch  *operation `json:"patch,omitempty"`
 	Delete *operation `json:"delete,omitempty"`
 }
@@ -139,6 +140,9 @@ func generate(apps []*registry.App) *Spec {
 		addAuthProvidersPath(spec, appName)
 		if googleAuthEnabled(app) {
 			addGoogleAuthPaths(spec, appName)
+			if !app.Config.Auth.Providers.Email {
+				addEndUserPaths(spec, appName, security)
+			}
 		}
 
 		if app.StorageConfig != nil {
@@ -498,18 +502,6 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 			"refresh_token": {Type: "string"},
 		},
 	}
-	userSchema := schemaOrRef{
-		Type: "object",
-		Properties: map[string]schemaOrRef{
-			"id":         {Type: "string", Format: "uuid"},
-			"email":      {Type: "string"},
-			"phone":      {Type: "string"},
-			"name":       {Type: "string"},
-			"avatar_url": {Type: "string"},
-			"created_at": {Type: "string", Format: "date-time"},
-			"updated_at": {Type: "string", Format: "date-time"},
-		},
-	}
 
 	spec.Paths[base+"/register"] = pathItem{Post: &operation{
 		Tags: []string{appName}, Summary: "Register", OperationID: "auth_register_" + appName,
@@ -563,6 +555,31 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 		},
 	}}
 
+	addEndUserPaths(spec, appName, security)
+}
+
+// addEndUserPaths documents the routes that act on the signed-in end user
+// (POST /logout, GET/PATCH /me). They exist for every app with end-user
+// sign-in — email/password or Google — so addAuthPaths calls this and the
+// generator also calls it for Google-only apps.
+func addEndUserPaths(spec *Spec, appName string, security []map[string][]string) {
+	base := fmt.Sprintf("/%s/auth", appName)
+	userSchema := schemaOrRef{
+		Type: "object",
+		Properties: map[string]schemaOrRef{
+			"id":         {Type: "string", Format: "uuid"},
+			"email":      {Type: "string"},
+			"phone":      {Type: "string"},
+			"name":       {Type: "string"},
+			"avatar_url": {Type: "string"},
+			// Read from the database, not the token: the JWT role claim only
+			// changes at the next sign-in.
+			"role":       {Type: "string", ReadOnly: true},
+			"created_at": {Type: "string", Format: "date-time"},
+			"updated_at": {Type: "string", Format: "date-time"},
+		},
+	}
+
 	spec.Paths[base+"/logout"] = pathItem{Post: &operation{
 		Tags:        []string{appName},
 		Summary:     "Logout",
@@ -574,14 +591,13 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 		},
 	}}
 
-	spec.Paths[base+"/me"] = pathItem{
-		Get: &operation{
-			Tags: []string{appName}, Summary: "Get current user", OperationID: "auth_me_get_" + appName,
-			Security:  security,
-			Responses: map[string]response{"200": {Description: "OK", Content: jsonContent(userSchema)}, "401": {Description: "Unauthorized"}},
-		},
-		Patch: &operation{
-			Tags: []string{appName}, Summary: "Update current user", OperationID: "auth_me_put_" + appName,
+	// PUT and PATCH are the same operation (the server routes PUT to the
+	// PATCH handler; the SDK clients send PUT), so both are documented.
+	// The PATCH operation used to be named "auth_me_put_<app>"; that id now
+	// belongs to the PUT operation, which behaves identically.
+	updateMe := func(operationID string) *operation {
+		return &operation{
+			Tags: []string{appName}, Summary: "Update current user", OperationID: operationID,
 			Security: security,
 			RequestBody: &requestBody{Required: true, Content: jsonContent(schemaOrRef{
 				Type: "object",
@@ -592,7 +608,17 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 				},
 			})},
 			Responses: map[string]response{"200": {Description: "OK", Content: jsonContent(userSchema)}, "401": {Description: "Unauthorized"}},
+		}
+	}
+
+	spec.Paths[base+"/me"] = pathItem{
+		Get: &operation{
+			Tags: []string{appName}, Summary: "Get current user", OperationID: "auth_me_get_" + appName,
+			Security:  security,
+			Responses: map[string]response{"200": {Description: "OK", Content: jsonContent(userSchema)}, "401": {Description: "Unauthorized"}},
 		},
+		Put:   updateMe("auth_me_put_" + appName),
+		Patch: updateMe("auth_me_patch_" + appName),
 	}
 }
 
@@ -665,17 +691,23 @@ func addGoogleAuthPaths(spec *Spec, appName string) {
 		OperationID: "auth_google_login_" + appName,
 		Security:    noSec,
 		Parameters: []parameter{
-			{Name: "redirect", In: "query", Schema: schemaOrRef{Type: "string"}},
+			{
+				Name:        "redirect",
+				In:          "query",
+				Description: "Where to send the JWT after sign-in (as `#token=...`). Must match an entry of the app's Google redirect allowlist (Dashboard → App → Login → Allowed redirect URLs); an empty allowlist rejects every value. Omit it to receive the token as JSON from the callback.",
+				Schema:      schemaOrRef{Type: "string"},
+			},
 		},
 		Responses: map[string]response{
 			"302": {Description: "Redirect to Google's consent screen"},
+			"400": {Description: "redirect URL not allowed (not in the app's redirect allowlist)"},
 			"503": {Description: "Google OAuth not configured for this app"},
 		},
 	}}
 
 	spec.Paths[base+"/google/callback"] = pathItem{Get: &operation{
 		Tags:        []string{appName},
-		Summary:     "Google OAuth callback. Redirects to the caller's `redirect` URL with the JWT in the fragment (`#token=...`), or `#error=...` on failure. If no `redirect` was passed to /google/login, returns the token as JSON instead.",
+		Summary:     "Google OAuth callback. Redirects to the caller's `redirect` URL with the JWT in the fragment (`#token=...`), or `#error=...` on failure. The `redirect` is checked again against the app's current redirect allowlist; if it is no longer allowed, answers 400 without redirecting and without issuing a token. If no `redirect` was passed to /google/login, returns the token as JSON instead.",
 		OperationID: "auth_google_callback_" + appName,
 		Security:    noSec,
 		Parameters: []parameter{

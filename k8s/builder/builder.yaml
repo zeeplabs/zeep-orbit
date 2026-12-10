@@ -79,6 +79,17 @@ spec:
               value: /tmp
             - name: BUILDER_NPM_CACHE
               value: /work/.npm-cache
+            # Network self-test: the Orbit Service must be unreachable from the
+            # builder. Must match the Orbit Service name and port of your
+            # install (the base here is the zeep-orbit Service on port 80).
+            # Optional, same variables as the Helm values networkCheck.*:
+            # BUILDER_CANARY_PUBLIC_ADDR ("off" disables), BUILDER_CANARY_EXTRA_ADDRS,
+            # BUILDER_NETWORK_CHECK_INTERVAL. Patch them in your overlay.
+            - name: BUILDER_CANARY_ORBIT_ADDR
+              value: "zeep-orbit:80"
+            # Optional, off by default: BUILDER_OFFLINE_STEPS=auto|on runs
+            # typecheck, lint and build with TCP connect/bind restricted
+            # (Landlock, Linux 6.7+; UDP/DNS not covered). Patch it in your overlay.
           resources:
             requests:
               memory: "512Mi"

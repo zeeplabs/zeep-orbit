@@ -114,6 +114,10 @@ type BuilderHandlerConfig struct {
 	// BuilderRuntime.SetAttachBackend: the runtime is built before the handler,
 	// so the handler hands the callback over when it is built.
 	SetAttachBackend func(agent.AttachFunc)
+	// RequireNetworkIsolation (BUILDER_REQUIRE_NETWORK_ISOLATION, default
+	// false): make the builder unavailable for new sessions and turns unless
+	// its network self-test reports "verified". Running turns are not touched.
+	RequireNetworkIsolation bool
 }
 
 // BuilderHandler serves the /dashboard/api/builder/sessions* routes and the
@@ -133,6 +137,9 @@ type BuilderHandler struct {
 	previewSigner PreviewTokenSigner
 	deployFactory DeployProviderFactory
 	naming        func(ctx context.Context) provider.Provider
+	// requireNetworkIsolation is BUILDER_REQUIRE_NETWORK_ISOLATION: when true,
+	// a builder whose self-test is not "verified" is unavailable for new work.
+	requireNetworkIsolation bool
 	// bg tracks the repository creations that run after a response was written
 	// (createRepoAfterResponse); WaitBackground waits for them.
 	bg sync.WaitGroup
@@ -157,6 +164,8 @@ func NewBuilderHandler(pool *db.Pool, cfg BuilderHandlerConfig) *BuilderHandler 
 		previewSigner: cfg.PreviewSigner,
 		deployFactory: cfg.DeployProviderFactory,
 		naming:        cfg.NamingProvider,
+
+		requireNetworkIsolation: cfg.RequireNetworkIsolation,
 	}
 	if h.logger == nil {
 		h.logger = zap.NewNop()

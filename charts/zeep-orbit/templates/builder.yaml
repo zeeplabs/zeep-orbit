@@ -51,6 +51,21 @@ spec:
         fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
+      {{- with .Values.builder.priorityClassName }}
+      priorityClassName: {{ . | quote }}
+      {{- end }}
+      {{- with .Values.builder.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.builder.affinity }}
+      affinity:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.builder.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       containers:
         - name: builder
           image: {{ include "zeep-orbit.builder.image" . }}
@@ -85,6 +100,28 @@ spec:
               value: /tmp
             - name: BUILDER_NPM_CACHE
               value: /work/.npm-cache
+            # Network self-test: the Orbit Service must be unreachable from here.
+            - name: BUILDER_CANARY_ORBIT_ADDR
+              value: {{ printf "%s:%v" (include "zeep-orbit.fullname" .) .Values.service.port | quote }}
+            {{- with .Values.builder.networkCheck.publicAddr }}
+            - name: BUILDER_CANARY_PUBLIC_ADDR
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.builder.networkCheck.extraAddrs }}
+            - name: BUILDER_CANARY_EXTRA_ADDRS
+              value: {{ join "," . | quote }}
+            {{- end }}
+            {{- with .Values.builder.networkCheck.interval }}
+            - name: BUILDER_NETWORK_CHECK_INTERVAL
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.builder.offlineSteps }}
+            {{- if not (has . (list "off" "auto" "on")) }}
+            {{- fail "builder.offlineSteps must be off, auto or on" }}
+            {{- end }}
+            - name: BUILDER_OFFLINE_STEPS
+              value: {{ . | quote }}
+            {{- end }}
           resources:
             {{- toYaml .Values.builder.resources | nindent 12 }}
           # The daemon rejects every unsigned request (even /v1/health), so

@@ -121,8 +121,24 @@ Relevant values (see `charts/zeep-orbit/values.yaml` for the full list):
 | `builder.resources.limits.memory` | `4Gi` | See [Sizing](#sizing). |
 | `builder.resources.limits.cpu` | `2` | |
 | `builder.persistence.size` | `10Gi` | |
+| `builder.networkPolicy.dns.cidrs` | `[]` | Kubernetes only. Extra DNS destinations (CIDRs) added to **both** policies, builder and registry proxy, next to the default peer (pods `k8s-app=kube-dns` in `kube-system`). Empty keeps the render unchanged. Needed on EKS Auto Mode, which has no `kube-dns` pods: read the resolver with `cat /etc/resolv.conf` in any pod (the `nameserver` line, for example `172.20.0.10`) and set `["172.20.0.10/32"]`. A malformed entry fails the render, and so does a prefix wider than `/24` (IPv4) or `/64` (IPv6): these entries open port 53 (TCP and UDP) to the whole range, so list each resolver on its own (`/32`). **UNVERIFIED:** whether an `ipBlock` that matches a Service ClusterIP (usually the resolver's case) takes effect depends on whether the CNI evaluates policy before or after Service translation; it was not tested on an enforcing CNI, so check it on yours. It does nothing on a cluster that does not enforce NetworkPolicy. |
+| `builder.requireNetworkIsolation` | `false` | Sets `BUILDER_REQUIRE_NETWORK_ISOLATION` on Orbit: new builder sessions and turns are refused unless the network self-test is `verified`. |
+| `builder.networkCheck.publicAddr` | `""` | Public canary `host:port` (empty = `1.1.1.1:443`, `off` disables it). |
+| `builder.networkCheck.extraAddrs` | `[]` | Extra `host:port` canaries that must be unreachable. |
+| `builder.networkCheck.interval` | `""` | Period between self-tests (empty = `5m`, minimum `30s`). |
+| `builder.offlineSteps` | `""` | `off` (empty), `auto` or `on`: sets `BUILDER_OFFLINE_STEPS` on the builder. Any other value fails `helm template`. |
 | `builder.registryProxy.upstreams` | `https://registry.npmjs.org` | Becomes `REGISTRY_PROXY_UPSTREAMS`. |
 | `builder.registryProxy.tokenDefault`, `tokenCompany` | empty | Stored in a Secret of their own (`<fullname>-registry-proxy`, rendered only when a token is set) and exposed only to the proxy as `REGISTRY_PROXY_TOKEN_DEFAULT` and `REGISTRY_PROXY_TOKEN_COMPANY`. They are not in the main chart Secret, which the Orbit pods load whole with `envFrom`. |
+| `builder.nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | `{}`, `[]`, `{}`, empty | Kubernetes only. Scheduling of the builder pod. Empty renders nothing, so the default manifests are unchanged. |
+| `builder.registryProxy.nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | same | The same four values for the registry proxy. |
+
+**Dedicated nodes.** Placing the builder and the registry proxy on dedicated nodes with their own security group is the one control in this list that does not depend on the CNI enforcing NetworkPolicy: a security group on the node pool that blocks your database and internal ports applies to every pod on those nodes, whatever the CNI does. Taint the pool and add a matching `tolerations` entry so other workloads stay off it. It is coarse (the whole pod, and the builder and the proxy have different needs: the proxy needs internet egress, the builder must not have it), so give the two their own pools or security groups. On EKS Auto Mode this means a NodeClass with its own security group selector plus a NodePool with a taint; check the AWS documentation for the exact fields. The builder's own isolation checks are not replaced by this: test from inside the builder that it cannot reach your database or the internet.
+
+**Warning: the builder volume is zonal.** The builder PVC is `ReadWriteOnce` and, on most clouds, bound to a single zone. If `nodeSelector` or `affinity` restricts the pod to nodes that do not cover that zone, the builder pod stays `Pending`. Restrict it to the zone of the volume (or create the volume where the pool is, before the first install). The Deployment uses `Recreate`, so a node loss interrupts running builds until the pod is rescheduled.
+
+`priorityClassName` is optional and has no default: a high priority can evict other pods, a low one can starve the builder.
+
+The Kustomize Component has no values: add the same fields to the builder and proxy Deployments with a patch in your overlay.
 
 ### Kustomize
 
@@ -150,6 +166,8 @@ kubectl create secret generic zeep-orbit-builder-secret \
 ```
 
 The manifests reference `ghcr.io/zeeplabs/zeep-orbit-builder:latest` and `ghcr.io/zeeplabs/zeep-orbit-registry-proxy:latest`. Pin the tags in your overlay.
+
+The Component has no values: to allow a cluster resolver that is not a `kube-dns` pod (EKS Auto Mode), patch both NetworkPolicies in your overlay with an extra `ipBlock` peer on port 53. `k8s/builder/networkpolicy.yaml` carries a commented example. The same ClusterIP caveat as for the Helm value applies (UNVERIFIED).
 
 ### Images
 
@@ -369,11 +387,69 @@ What it does **not** protect against:
 - **CPU and memory limits come from the container runtime, not from the builder.** The builder process does not set resource limits itself. If you run it outside a container, only the step timeout and the output cap apply.
 - **Public packages are trusted by the proxy.** The proxy forwards whatever the npm registry serves. There is no package allowlist, and `--ignore-scripts` is the only guard against install scripts.
 - **Shared-secret compromise.** Anyone holding `BUILDER_SHARED_SECRET` can call the builder and mint preview tokens. Protect it like any other credential and rotate it by updating Orbit and the builder together.
-- **Network enforcement depends on the platform.** See [Deployment caveats](#deployment-caveats).
+- **Orbit detects network isolation, it does not create it.** Outside the shipped Helm, Kustomize and Compose manifests Orbit creates no network isolation at all, and even with those manifests the isolation is enforced by the platform (an `internal: true` network, a NetworkPolicy enforced by the CNI), not by Orbit or the builder. If the platform does not enforce what a manifest declares, the manifest still installs and the builder is **not isolated**, with no error. On any other platform (Swarm, ECS/Fargate, Nomad, Podman, plain `docker run`, Easypanel...) you must create the isolation yourself with that platform's own mechanism, then check it from inside the builder before enabling the feature. The builder ships a [network self-test](#network-self-test) that reports what it can reach in `GET /dashboard/api/builder/status`; `verified` means only "the configured canary destinations were unreachable at the last check", not "the builder can reach nothing else", and a compromised builder could misreport it. You can also verify by hand (see [Deployment caveats](#deployment-caveats)).
+- **Network namespaces per build step are not available under the shipped security context.** Giving `typecheck`, `lint` and `build` an empty network namespace needs `unshare`/`clone` with namespace flags. With seccomp `RuntimeDefault`, all capabilities dropped and uid 1000 (what the chart sets), that call fails with `EPERM`; it works only with an unconfined or custom seccomp profile or `CAP_SYS_ADMIN`, which the builder does not use. Checked on a local Docker daemon, not on a Kubernetes node. See `.specs/features/builder-network-isolation/t2-feasibility.md` in the repository.
 - **DNS is an exfiltration channel in Kubernetes.** The builder's NetworkPolicy allows port 53 to `kube-dns`, because the builder reaches the registry proxy by its Service name. The cluster resolver forwards names it does not own to upstream resolvers, so code in a build step can leak data by looking up names under a domain its author controls (for example `<data>.attacker.example`), even though it cannot open a connection to the internet. The data reachable that way is what the build step can read: the session files under `/work`, other sessions included (see above). Removing the DNS rule would require the builder to reach the proxy by IP (a fixed `clusterIP` on the proxy Service, or `hostAliases` with that IP), which depends on each cluster's Service CIDR and has not been tested, so the chart does not do it. Options if this matters to you: a DNS-aware policy that only resolves cluster names (Cilium `toFQDNs`, or a CoreDNS view or policy plugin for the builder's namespace), or a fixed `clusterIP` plus `hostAliases` in your own overlay and no port-53 egress. In Docker Compose the builder sits on an `internal: true` network; whether Docker's embedded resolver forwards external names for containers on internal-only networks depends on the Docker version and was not checked here.
 - **A private scope that is not configured goes to the public registry.** A package scope with no `@scope=URL` entry in `REGISTRY_PROXY_UPSTREAMS` is resolved on the default upstream (public npm by default), which the proxy cannot tell from a public scope such as `@types`. If an operator forgets or mistypes a private scope, an attacker who published a package under that name on the public registry could get it installed (dependency confusion), install scripts included. List every private scope explicitly, and register the scope on the public registry when the organization owns it.
 - **Tarball redirects to another host are refused.** The proxy follows a redirect only to a host that is itself a configured upstream, and answers `403` otherwise. A private registry that serves tarballs from another host (a CDN or object storage) will fail to install until that host is reachable some other way. Whether the registries in use redirect this way has not been checked here.
 - **Scoped private registries are limited.** The proxy picks the upstream from the first path segment of the request. A scoped registry whose tarball URLs do not start with `/@scope/` (for example one served under a base path, such as `/reg/`) falls through to the default upstream and installs fail with `E404`. This was reproduced with Verdaccio; other registries served under a base path (Artifactory, Nexus) and GitHub Packages are expected to behave the same but were not tested. Only registries that serve tarballs at the root `/@scope/...` path are supported.
+
+### Network self-test {#network-self-test}
+
+Orbit does not create network isolation, so the builder checks it. From inside its own container, which shares its network with the build steps, it tries plain TCP connects to destinations that **must be blocked** (canaries) and to the one destination that **must work** (the registry proxy, the positive control). It runs once at start-up and then every 5 minutes. It has no platform-specific code: it does not know what creates the isolation, only what it can reach.
+
+| Canary | What it tries | Configure |
+|--------|---------------|-----------|
+| `public` | `1.1.1.1:443`, a public address | `BUILDER_CANARY_PUBLIC_ADDR` / `builder.networkCheck.publicAddr`; `off` disables it |
+| `orbit` | The Orbit Service (the chart and the Kustomize base set it) | `BUILDER_CANARY_ORBIT_ADDR`; set it yourself on other platforms, to the address Orbit answers on as seen from the builder's network |
+| `extra-1`, `extra-2`, ... | Up to 8 more `host:port` that must be unreachable (for example your database) | `BUILDER_CANARY_EXTRA_ADDRS` / `builder.networkCheck.extraAddrs` |
+| `control` | The registry proxy, derived from `BUILDER_NPM_REGISTRY` | none; it must be **reachable** |
+
+A check sends only a TCP handshake (3 second timeout) and closes the connection at once: no byte is written, no credential is used. Hosts and ports never appear in logs or in the API, only the canary ids above.
+
+| State | Meaning |
+|-------|---------|
+| `verified` | No canary was reachable, the positive control worked, and at least one canary got a definitive negative (refused, unreachable, filtered, or a name that does not resolve). |
+| `failed` | At least one canary was reachable: the builder is **not** isolated from it. Reason `reachable`. |
+| `unverified` | The check cannot prove isolation. Reasons (in the builder's health answer and logs; Orbit itself only reads the state, and treats a builder that reports nothing, such as an older version, as `unverified`): `not_run` (no check finished yet), `no_canary`, `no_control` (no registry configured), `control_failed` (the proxy is unreachable: everything is blocked, or the proxy is down), `inconclusive` (only local errors), `stale` (the last result is older than two intervals). |
+
+**Where to see it.** `GET /dashboard/api/builder/status` returns `available` and `reason` to every signed-in user, and `network_isolation` (`verified`, `unverified` or `failed`) only to a superadmin, who also sees a banner on the builder page when it is not `verified`. The state is read from the builder's health answer on every request; Orbit keeps no copy, so every replica agrees.
+
+**Requiring it.** By default the result is only reported. Set `BUILDER_REQUIRE_NETWORK_ISOLATION=true` on Orbit (Helm: `builder.requireNetworkIsolation`) to make the builder unavailable unless the state is `verified`: `available` becomes `false` with reason `network_isolation_unverified` or `network_isolation_failed`, and new sessions, messages, reverts and backend attaches answer `503`. A turn that is already running is **not** stopped, because a check can flip for a moment and stopping a turn loses the user's work. Installs where the check is inconclusive on purpose (no internet, an unusual network, Easypanel) should leave it off.
+
+**What `verified` does not mean.** Only that the configured canaries were unreachable at the last check. It does not prove the builder can reach nothing else, it does not cover UDP or DNS exfiltration, and a fully compromised builder could report `verified`. It detects missing or misconfigured isolation, which is the common failure (see the EKS Auto Mode case in [Deployment caveats](#deployment-caveats)).
+
+**Measured results.** The builder binary was run in Alpine containers on a local Docker daemon and its log line read; the signed `/v1/health` answer was covered by unit tests, not queried:
+
+| Network | Result |
+|---------|--------|
+| Default `bridge` (internet reachable) | `failed`, canary `public` reachable |
+| `--internal` network plus a proxy container | `verified` |
+| `--network none` | `unverified`, reason `control_failed` |
+
+On a platform where the shipped manifests apply (Compose, Helm, Kustomize) you set nothing and get the defaults. Everywhere else, set the three canary variables on the builder container, create the isolation with your platform's mechanism, and read `GET /dashboard/api/builder/status`.
+
+### Offline code steps {#offline-steps}
+
+The builder runs code the agent wrote in three steps: `typecheck` (`tsc -b`), `lint` (`npm run lint`) and `build` (`vite build`). None of them needs the network, because the dependencies are already installed. With `BUILDER_OFFLINE_STEPS` on, those three steps run through a helper that first restricts TCP `connect` and `bind` with [Landlock](https://docs.kernel.org/userspace-api/landlock.html), a Linux security module, and then runs the real command. The restriction is inherited by every process the step starts and cannot be lifted by them. It needs no extra capability and no change to the seccomp profile: the container keeps `drop: [ALL]`, the default seccomp profile, `runAsNonRoot` and the read-only root filesystem. The `install` step is never restricted: it must reach the registry proxy.
+
+| Value | Behavior |
+|-------|----------|
+| `off` (default, also empty) | The steps run as before. |
+| `auto` | Use the restriction where the host supports it. Where it does not, run the steps unrestricted and log one warning at start-up. |
+| `on` | Require it. Where the host cannot provide it, the three code steps fail with `offline_unavailable` (HTTP 424, an environment problem the agent shows to the user, not something the model can fix). |
+
+At start-up the builder asks the kernel for its Landlock ABI (TCP rules need version 4 or newer, Linux 6.7+) and then **proves** the restriction works: it opens a loopback listener, checks that a plain connect succeeds, and checks that the same connect through the helper is refused with `EACCES`. Only then is the state `active`. The result (`off`, `active` or `unavailable`) is logged once with a reason code (`landlock_unavailable`, `landlock_abi_too_old`, `self_test_not_blocked`, `self_test_error`) and reported by the builder's health answer as `offline_steps`.
+
+**This is defense in depth, not network isolation.** Landlock's network rules cover **TCP only**:
+
+- **Every non-TCP protocol is not covered**: UDP (including DNS to the resolver), SCTP, ICMP and Unix sockets. Code in a step can still send UDP datagrams, the DNS channel described under [What it does not protect against](#isolation-model). Platform isolation and the [network self-test](#network-self-test) stay necessary.
+- It depends on the kernel: Linux with Landlock network rules (6.7 or newer), on amd64 or arm64. Measured on an EKS Auto Mode dev cluster: Landlock ABI 7 from a pod with the chart's securityContext. It is a Linux-only feature; on any other host the state is `unavailable`.
+- **Compatibility risk.** A project whose `lint` or `build` fetches from the network at step time (for example a Vite plugin that downloads a font) fails with `EACCES` where it worked before. Install-time downloads already fail under `--ignore-scripts`; build-time ones are the new surface. That is why the default is `off`.
+
+**Measured.** In a container with the chart's flags (uid 1000, all capabilities dropped, read-only root, default seccomp), the default template installed normally and then `tsc -b`, `npm run lint` and `vite build` through the helper all exited `0` and produced the bundle, while a TCP connect from the same helper failed with `EACCES` and the same connect without the helper succeeded.
+
+Set it with `BUILDER_OFFLINE_STEPS` on the builder (Helm: `builder.offlineSteps`, Compose: `BUILDER_OFFLINE_STEPS` in `.env`, Kustomize: patch the env in your overlay).
 
 ## Preview security
 
@@ -443,10 +519,42 @@ Nothing here has been measured with real LLM sessions, with several users, or wi
 
 ## Deployment caveats
 
+- **Orbit does not create network isolation outside the shipped manifests.** Only the Compose profile, the Helm chart and the Kustomize Component ship isolation, and the platform enforces it. On every other platform you create it with that platform's mechanism, then check it (see the [platform matrix](#platform-matrix)) before enabling the feature.
 - **Easypanel and Docker Swarm: isolation is unverified.** Whether Easypanel honors `internal: true` networks and profiles when it runs a Compose app has not been tested, and `easypanel.json` does not define the builder services. Do not assume the builder is isolated from the database there. If you deploy it on Easypanel or Swarm, verify from inside the builder container that it cannot reach Postgres or the internet before enabling the feature.
-- **Kubernetes NetworkPolicy needs a CNI that enforces it** (for example Calico or Cilium). On a cluster whose CNI ignores NetworkPolicy, the policies in the chart and the Component are accepted and do nothing, and the builder is not isolated.
+- **Kubernetes NetworkPolicy needs a CNI that enforces it** (for example Calico or Cilium). On a cluster whose CNI ignores NetworkPolicy, the policies in the chart and the Component are accepted and do nothing, and the builder is not isolated. This was observed on an EKS Auto Mode cluster: a pod under a `deny-all` policy (Ingress and Egress) still reached the internet, the cluster DNS and the database port, and no `PolicyEndpoint` object was created. The cause on the AWS side was not found. Test your own cluster before enabling the builder: create a throwaway namespace, apply a `deny-all` policy, start a pod, and check that it can no longer reach the internet or your database port.
+- **DNS in the NetworkPolicies assumes `kube-dns` pods in `kube-system`.** The chart allows DNS only to pods labelled `k8s-app=kube-dns` in `kube-system`. EKS Auto Mode has no such pods: its DNS is managed by AWS and pods use a fixed resolver IP (for example `172.20.0.10`; the value follows the cluster's service CIDR). Where policy is enforced, the builder and the registry proxy would lose DNS there. Find the resolver with `cat /etc/resolv.conf` inside any pod (the `nameserver` line). List that IP in `builder.networkPolicy.dns.cidrs` (for example `["172.20.0.10/32"]`); it is added to both policies next to the default peer. Whether an `ipBlock` that matches a Service ClusterIP takes effect depends on the CNI and is unverified.
 - **The builder is a single replica.** Its workspaces live on a `ReadWriteOnce` volume and the Deployment uses the `Recreate` strategy, so an upgrade or a node loss interrupts running builds briefly. Orbit restores sessions from Postgres snapshots when the volume is lost.
 - **Compose host access.** `deploy/builder.compose.yml` is a development and evaluation stack with an `edge` TCP forwarder so a host process can reach the builder; it is not a production file. The `docker-compose.yml` profile is the reference topology.
+
+### Platform matrix {#platform-matrix}
+
+Orbit runs on any platform that can run its containers, but it ships network isolation only for Compose, Helm and Kustomize. Each cell below is tagged:
+
+- **VERIFIED**: run by the maintainers, evidence below.
+- **DOCUMENTED**: follows from the platform's own documentation or from this repository's manifests; **not tested**.
+- **UNKNOWN**: not determined. Do not rely on it.
+
+| Platform | What creates the isolation | How to check it | Known gaps |
+|----------|----------------------------|-----------------|------------|
+| **Docker Compose** | `internal: true` network for the builder, the proxy bridging it to an egress network (the shipped `docker-compose.yml`). **VERIFIED** on a minimal Compose file with the same topology; the shipped file itself was read, not run. | Run a probe container on the internal network: public IP, external names and Orbit must fail, the proxy must answer. **VERIFIED.** | Embedded DNS forwarding for internal networks was only exercised by the probe (an external name did not resolve). Extra networks or published ports added by an operator bypass it. |
+| **Plain `docker run`** | `docker network create --internal` with the proxy container on it and on a normal network. **VERIFIED.** `--network none` also blocks everything, **VERIFIED**, but leaves no path to the proxy, so installs cannot work: not a supported topology. | The same probe. **VERIFIED.** | `--network host` and published ports bypass isolation (**DOCUMENTED**). The default `bridge` network is not isolated (**VERIFIED**: internet reachable). |
+| **Kubernetes** | NetworkPolicy plus a CNI that enforces it (the shipped policies). **DOCUMENTED** (manifests). Enforcement is a property of the cluster: not enforced on the EKS Auto Mode cluster described above (reported by the maintainers, not reproduced in the repository). | A throwaway `deny-all` policy and a probe pod (see above). | CNI must enforce; DNS selector does not match EKS Auto Mode; DNS is an exfiltration channel. Whether the `networking.k8s.aws` policy CRDs (installed on that cluster) are enforced when standard NetworkPolicy is not: **UNVERIFIED**. |
+| **Docker Swarm** | An overlay network created with `--internal`, the proxy attached to it and to an egress network. **DOCUMENTED**, not tested. | Same probe as a one-off service on that network. **UNKNOWN** whether overlay internal networks behave like bridge ones. | Routing mesh, published ports and multi-node behavior: **UNKNOWN**. |
+| **AWS ECS / Fargate** | `awsvpc` mode: the task's security group egress rules and the subnet routing. **DOCUMENTED**, not tested. Orbit ships no task definitions. | A one-off task in the same security group and subnet. How to do this on Fargate without `execute-command`: **UNKNOWN**. | The proxy needs its own security group with internet egress. DNS to the VPC resolver stays reachable unless blocked. Any other Fargate egress path: **UNKNOWN**. |
+| **Nomad** | Depends on the network mode and the CNI or firewall the operator chooses. **UNKNOWN**; there is no built-in egress policy that this repository relies on. | **UNKNOWN** beyond running a probe task on the same network. | Operator-defined. |
+| **Podman** | A network created with `--internal`, or a pod with no network plus a proxy path. **DOCUMENTED**, not tested. | Same probe with `podman run`. | Rootless network backends (pasta, slirp4netns): **UNKNOWN**. |
+| **Easypanel** | **UNKNOWN**: whether it honors `internal: true` networks has not been tested, and `easypanel.json` does not define the builder services. | **UNKNOWN**. Check from inside the builder. | The builder is not shipped for Easypanel. |
+
+**Evidence for the VERIFIED cells.** A Node script doing TCP `connect` only (no data sent) on a local Docker daemon, classifying each target as reachable, blocked (connection refused, unreachable, or timeout after the name resolved) or unresolvable:
+
+| Run | Public IP `1.1.1.1:443` | External name | Orbit name | Proxy (positive control) |
+|-----|--------------------------|---------------|------------|---------------------------|
+| Default `bridge` network | reachable | reachable | n/a | n/a |
+| `--internal` network plus a proxy container | blocked (`ENETUNREACH`) | unresolvable | n/a | reachable |
+| `--network none` | blocked (`ENETUNREACH`) | unresolvable | n/a | unresolvable |
+| Compose file with the shipped topology (builder only on an `internal: true` network) | blocked (`ENETUNREACH`) | unresolvable | unresolvable | reachable |
+
+This shows the reachability pattern on Docker and Compose. It says nothing about other platforms or about the shipped `docker-compose.yml` beyond the same topology. A probe takes three lines: from inside the builder's network, try a TCP connect to a public IP, to your database host and port, and to the Orbit service; all three must fail while the proxy answers.
 
 ## Environment variables
 
@@ -457,6 +565,7 @@ Orbit:
 | `BUILDER_URL` | empty (feature off) | `internal/dashboard/builder_runtime.go` |
 | `BUILDER_SHARED_SECRET` | none, at least 16 bytes | `internal/dashboard/builder_runtime.go` |
 | `BUILDER_WORKER_CONCURRENCY` | `2` | `internal/agent/worker.go` |
+| `BUILDER_REQUIRE_NETWORK_ISOLATION` | `false` | `internal/dashboard/builder_runtime.go`. `true` makes the builder unavailable for new work unless its network self-test is `verified` (see [Network self-test](#network-self-test)). |
 
 Builder daemon (`zeep-builder`):
 
@@ -470,6 +579,11 @@ Builder daemon (`zeep-builder`):
 | `BUILDER_NPM_REGISTRY` | unset | Registry URL handed to npm; set it to the registry proxy. Must be an `http` or `https` URL. The host and port are the proxy's **Service** name and port in your deployment, so the value differs: Compose uses `http://registry-proxy:4873`, Kustomize uses `http://zeep-orbit-registry-proxy:4873`, and Helm renders `http://<release>-registry-proxy:4873` for you. If the proxy runs as a service managed by Orbit itself, use that Service's name and port (often port `80`, which means no `:4873`). The Compose name does not exist in Kubernetes. |
 | `BUILDER_NPM_CACHE` | `<BUILDER_WORK_DIR>/.npm-cache` | Shared npm cache, used by all sessions. |
 | `BUILDER_HOME` | `/tmp` | `HOME` of build steps. Must be an absolute path. |
+| `BUILDER_CANARY_PUBLIC_ADDR` | `1.1.1.1:443` | Public `host:port` the self-test expects to be unreachable. `off` or empty disables it. |
+| `BUILDER_CANARY_ORBIT_ADDR` | none | Orbit `host:port` as seen from the builder, expected to be unreachable. The chart and the Kustomize base set it. |
+| `BUILDER_CANARY_EXTRA_ADDRS` | none | Comma-separated extra `host:port` expected to be unreachable (at most 8). |
+| `BUILDER_NETWORK_CHECK_INTERVAL` | `5m` | Period between self-tests; at least `30s`. |
+| `BUILDER_OFFLINE_STEPS` | `off` | `off`, `auto` or `on`: run `typecheck`, `lint` and `build` without TCP connect or bind (Landlock). See [Offline code steps](#offline-steps). |
 
 Registry proxy (`zeep-registry-proxy`):
 
