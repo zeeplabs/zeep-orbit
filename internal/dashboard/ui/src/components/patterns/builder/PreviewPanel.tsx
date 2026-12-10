@@ -50,6 +50,10 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
   // `key` remounts the iframe, which is what forces a reload even when the src is unchanged.
   const [frame, setFrame] = useState<{ src: string; key: number } | null>(null)
   const [loaded, setLoaded] = useState(false)
+  // Full-screen is an overlay inside the dashboard, not the browser Fullscreen API: the iframe is
+  // the same element in both modes, so the running preview keeps its state and its sandbox.
+  const [expanded, setExpanded] = useState(false)
+  const expandBtnRef = useRef<HTMLButtonElement>(null)
 
   const ensureToken = useCallback(async (): Promise<PreviewToken> => {
     const cached = tokenRef.current
@@ -106,6 +110,27 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
     return () => window.clearTimeout(id)
   }, [expiresAt, archived, ensureToken])
 
+  useEffect(() => {
+    if (!expanded) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setExpanded(false)
+    }
+    window.addEventListener('keydown', onKey)
+    const prevOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    const btn = expandBtnRef.current
+    return () => {
+      window.removeEventListener('keydown', onKey)
+      document.body.style.overflow = prevOverflow
+      btn?.focus()
+    }
+  }, [expanded])
+
+  // An archived session has no preview to expand.
+  useEffect(() => {
+    if (archived) setExpanded(false)
+  }, [archived])
+
   const visibleFrame = !archived && phase !== 'error' ? frame : null
   const showFrame = visibleFrame !== null
   const showOverlay = phase === 'loading' || (showFrame && !loaded)
@@ -115,7 +140,11 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
   return (
     <section
       aria-label={t('builder.page.preview.title')}
-      className="flex h-[65vh] min-h-[420px] flex-col overflow-hidden rounded-[14px] border lg:h-full"
+      className={
+        expanded
+          ? 'fixed inset-0 z-50 flex flex-col overflow-hidden'
+          : 'flex h-[65vh] min-h-[420px] flex-col overflow-hidden rounded-[14px] border lg:h-full'
+      }
       style={{ background: 'var(--surface)', borderColor: 'var(--border)' }}
     >
       <div className="flex items-center gap-2 border-b px-3 py-2" style={{ borderColor: 'var(--border)' }}>
@@ -139,6 +168,19 @@ export function PreviewPanel({ sessionId, archived, build, eventsLoading }: Prev
         >
           <Icon name="refresh" size={15} />
           {t('builder.page.preview.reload')}
+        </Button>
+        <Button
+          ref={expandBtnRef}
+          type="button"
+          variant="ghost"
+          size="sm"
+          className="gap-1.5"
+          disabled={archived}
+          aria-pressed={expanded}
+          onClick={() => setExpanded((v) => !v)}
+        >
+          <Icon name={expanded ? 'fullscreen_exit' : 'fullscreen'} size={15} />
+          {expanded ? t('builder.page.preview.exitFullscreen') : t('builder.page.preview.fullscreen')}
         </Button>
       </div>
 
