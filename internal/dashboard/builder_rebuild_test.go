@@ -10,8 +10,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"go.uber.org/zap"
+
+	"github.com/zeeplabs/zeep-orbit/internal/agent"
+	"github.com/zeeplabs/zeep-orbit/internal/agent/sandbox"
 	"github.com/zeeplabs/zeep-orbit/internal/agent/store"
+	"github.com/zeeplabs/zeep-orbit/internal/agent/tools"
 	"github.com/zeeplabs/zeep-orbit/internal/builder"
 )
 
@@ -153,5 +159,75 @@ func TestMintPreviewToken_NoPreviewIsNotAvailable(t *testing.T) {
 	}
 	if got := decodeJSON[BuilderPreviewToken](t, w); got.Available {
 		t.Error("a 404 from the builder: want available=false")
+	}
+}
+
+// End to end against the real builder and git: the builder loses the session's
+// workspace (what a restart without a persistent /work does), the preview probe
+// says so, and the rebuild turn restores the code from the snapshots, installs,
+// builds and brings the preview back with no model call.
+func TestBuilderRebuildPreview_AgainstRealBuilderBringsBackALostPreview(t *testing.T) {
+	e := newBHEnv(t)
+	real := newRealBuilderWithBuildOutput(t, false) // skips when git is missing
+	e.h = NewBuilderHandler(e.pool, BuilderHandlerConfig{
+		Store: e.st, Sandbox: real, Logger: zap.NewNop(), PublicBaseURL: "https://orbit.test.example",
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	sess := e.createOK(t, e.viewer, e.appA)
+
+	for _, step := range []sandbox.BuildStep{sandbox.StepInstall, sandbox.StepBuild} {
+		if res, err := real.Build(ctx, sess.ID, "first-"+string(step), step, "./"); err != nil || res.ExitCode != 0 {
+			t.Fatalf("first %s: %+v %v", step, res, err)
+		}
+	}
+	if !e.h.previewAvailable(ctx, sess.ID) {
+		t.Fatal("setup: the preview must exist after the first build")
+	}
+
+	if err := real.Destroy(ctx, sess.ID); err != nil {
+		t.Fatal(err)
+	}
+	if e.h.previewAvailable(ctx, sess.ID) {
+		t.Fatal("a lost workspace must read as no preview")
+	}
+
+	w := e.rebuildPreview(t, e.viewer, sess.ID)
+	if w.Code != http.StatusAccepted {
+		t.Fatalf("rebuild: %d %s", w.Code, w.Body.String())
+	}
+	view := decodeJSON[BuilderTurnView](t, w)
+	claimed, err := e.st.ClaimTurn(ctx, "w", time.Minute)
+	if err != nil || claimed.ID != view.ID {
+		t.Fatalf("claim: %+v %v", claimed, err)
+	}
+	// The runtime wraps the builder so a lost workspace is restored on the first call.
+	deps := agent.Deps{
+		Store: e.st, Provider: neverProvider{t}, Tools: tools.NewRegistry(),
+		Builder: sandbox.NewRestoring(real, agent.SnapshotProvider(e.st)), Budget: noBudget{t},
+	}
+	if err := agent.RunTurn(ctx, deps, store.Lease{TurnID: claimed.ID, Owner: "w"}); err != nil {
+		t.Fatalf("RunTurn: %v", err)
+	}
+
+	turn, err := e.st.GetTurn(ctx, view.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if turn.Status != store.TurnCompleted || turn.Kind != store.KindRebuildPreview || turn.CommitSHA != "" {
+		t.Fatalf("turn = %+v, want a completed rebuild with no commit", turn)
+	}
+	if !e.h.previewAvailable(ctx, sess.ID) {
+		t.Error("the preview must be back after the rebuild")
+	}
+	rec := httptest.NewRecorder()
+	real.Preview(sess.ID).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "built") {
+		t.Errorf("preview = %d %q, want the rebuilt index.html", rec.Code, rec.Body.String())
+	}
+	// The head did not move: a rebuild is not a version.
+	got := decodeJSON[BuilderSessionDetail](t, e.get(t, e.viewer, sess.ID))
+	if got.HeadSHA != sess.HeadSHA {
+		t.Errorf("head = %s, want %s unchanged", got.HeadSHA, sess.HeadSHA)
 	}
 }

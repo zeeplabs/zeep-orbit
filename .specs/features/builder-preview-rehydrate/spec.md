@@ -1,6 +1,6 @@
 # Builder preview rehydrate
 
-**Status**: Draft 2026-12-10. Approach (B) confirmed by the maintainer the same day.
+**Status**: Implemented 2026-12-10 (T1 to T5). Approach (B) confirmed by the maintainer the same day.
 
 ## Problem
 
@@ -38,7 +38,14 @@ Persisting `dist` in Postgres, a volume for platforms that do not offer one, pre
 - **Disk.** Install writes `node_modules` on the shared volume; `MaxSessionDiskBytes` and the reclaim already apply.
 - **Network isolation.** The install goes through the registry proxy like any build, so no new egress is needed.
 
-## Open questions
+## Open questions (resolved)
 
-1. Should the rebuild also run when the session has a backend attached? `[to confirm]` the overlay files are part of the snapshot (the `attach_backend` turn commits them, so a restore should include them).
-2. Is `Restoring` triggered by `Build`, or only by file operations? The wrapper lists Build among the wrapped calls, but the first call after a loss is `install`, which must be checked on the real builder.
+1. **Backend attached?** Yes, covered: the `attach_backend` turn commits the overlay and snapshots it before anything else, so a restore includes the SDK files.
+2. **Does `Build` restore a lost workspace?** Yes: the runtime wraps the builder in `sandbox.NewRestoring`, so the first call of the turn (the install) restores the code from the snapshots and the call is retried. Covered end to end against the real builder in `TestBuilderRebuildPreview_AgainstRealBuilderBringsBackALostPreview` (workspace destroyed, probe says no preview, rebuild turn, preview served again, head unchanged).
+
+## Deviations from the first draft
+
+- **PR-05 timeline label.** No dedicated "Rebuild preview" label: the existing build entries (install, build) already show the steps. A rebuild turn has no commit and no snapshot, so it never appears as a restorable version.
+- **`reloadId` ignores a successful `install`.** A rebuild emits two `build_succeeded` events; reloading after the install would load an iframe before `dist/` exists. The build step's success reloads it.
+- **The wait has no server-side status.** The panel gives up after 11 minutes (the turn is bounded to 10) or on the first failed build event; a rebuild that fails without a build event (builder unreachable) shows the error only at that limit. `[to improve]` expose the turn status to the panel.
+- **Not measured:** the real time of `npm ci` plus `vite build` on a cold cache through the registry proxy. The panel says "a minute or two" from experience with the template, not from a measurement.
