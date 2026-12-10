@@ -84,6 +84,10 @@ type BuilderPreviewToken struct {
 	// URL is the iframe src: a same-origin absolute path that ends with
 	// "/p/<token>/".
 	URL string `json:"url"`
+	// Available is false when the builder has no preview for the session (its
+	// workspace was lost). The UI then asks for a rebuild instead of loading an
+	// iframe that would show a 404. A failed probe answers true.
+	Available bool `json:"available"`
 }
 
 // MintPreviewToken handles POST /dashboard/api/builder/sessions/{id}/preview-token
@@ -107,6 +111,7 @@ func (h *BuilderHandler) MintPreviewToken(w http.ResponseWriter, r *http.Request
 		Token:     token,
 		ExpiresAt: h.now().Add(builder.PreviewTokenTTL).UTC(),
 		URL:       "/dashboard/api/builder/sessions/" + sess.ID + "/p/" + url.PathEscape(token) + "/",
+		Available: h.previewAvailable(r.Context(), sess.ID),
 	})
 }
 
