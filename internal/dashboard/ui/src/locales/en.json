@@ -1745,6 +1745,8 @@
   "builder.page.preview.title": "Preview",
   "builder.page.preview.frameTitle": "Live preview of the generated app",
   "builder.page.preview.reload": "Reload preview",
+  "builder.page.preview.fullscreen": "View full screen",
+  "builder.page.preview.exitFullscreen": "Exit full screen",
   "builder.page.preview.loading": "Loading preview...",
   "builder.page.preview.emptyTitle": "No preview yet",
   "builder.page.preview.emptyDesc": "The preview appears after the first successful build.",
