@@ -28,6 +28,25 @@ class AuthUserTest(unittest.TestCase):
         self.assertEqual(user.role, "editor")
         self.assertEqual(fake.calls, [("PUT", "auth/me", {"name": "A"})])
 
+    def test_me_accepts_the_full_server_payload(self):
+        # Every key GET/PATCH/PUT /{app}/auth/me returns (internal/auth/handler.go).
+        fake = _FakeClient({
+            "id": "1",
+            "email": "a@b.c",
+            "phone": None,
+            "name": "A",
+            "avatar_url": None,
+            "email_confirmed_at": "2026-01-01T00:00:00Z",
+            "last_sign_in_at": "2026-01-02T00:00:00Z",
+            "created_at": "2026-01-01T00:00:00Z",
+            "updated_at": "2026-01-02T00:00:00Z",
+            "role": "viewer",
+        })
+        user = AuthClient(fake).me()
+        self.assertEqual(user.role, "viewer")
+        self.assertEqual(user.created_at, "2026-01-01T00:00:00Z")
+        self.assertEqual(user.last_sign_in_at, "2026-01-02T00:00:00Z")
+
     def test_me_ignores_unknown_fields(self):
         fake = _FakeClient({"id": "1", "email": "a@b.c", "some_future_field": True})
         user = AuthClient(fake).me()

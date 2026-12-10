@@ -32,6 +32,10 @@ class AuthUser:
     phone: Optional[str] = None
     avatar_url: Optional[str] = None
     role: Optional[str] = None
+    email_confirmed_at: Optional[str] = None
+    last_sign_in_at: Optional[str] = None
+    created_at: Optional[str] = None
+    updated_at: Optional[str] = None
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> "AuthUser":
