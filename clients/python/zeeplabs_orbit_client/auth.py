@@ -33,11 +33,11 @@ class AuthClient:
 
     def me(self) -> AuthUser:
         data = self._client._request("GET", self._path("me"))
-        return AuthUser(**data)
+        return AuthUser.from_dict(data)
 
     def update_me(self, data: dict[str, Any]) -> AuthUser:
         resp = self._client._request("PUT", self._path("me"), body=data)
-        return AuthUser(**resp)
+        return AuthUser.from_dict(resp)
 
     def logout(self) -> None:
         self._client._request("POST", self._path("logout"))

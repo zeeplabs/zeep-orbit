@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, fields
 from typing import Any, Optional
 
 
@@ -31,6 +31,14 @@ class AuthUser:
     name: Optional[str] = None
     phone: Optional[str] = None
     avatar_url: Optional[str] = None
+    role: Optional[str] = None
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "AuthUser":
+        # Ignore keys this SDK version doesn't know, so a new field on the
+        # server doesn't break me()/update_me() again.
+        known = {f.name for f in fields(cls)}
+        return cls(**{k: v for k, v in data.items() if k in known})
 
 
 @dataclass
