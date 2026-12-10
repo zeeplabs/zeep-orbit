@@ -75,6 +75,14 @@ const (
 	DefaultNetCheckInterval = 5 * time.Minute
 	// MinNetCheckInterval is the smallest accepted period.
 	MinNetCheckInterval = 30 * time.Second
+	// netCheckRetryBase is the first re-check after a failed result. A pod that
+	// has just started can run its first check before the platform has attached
+	// its network policy to the new pod IP, so a failure at start is often a
+	// race and not a misconfiguration; waiting a whole interval for the next
+	// check leaves the banner up for minutes. It doubles on each further
+	// failure, up to the interval. A real misconfiguration keeps failing and is
+	// reported the same way.
+	netCheckRetryBase = 15 * time.Second
 	// netCheckTimeout bounds one connect attempt (a constant, not a setting).
 	netCheckTimeout = 3 * time.Second
 	// maxExtraCanaries bounds the operator-supplied list.
@@ -172,9 +180,12 @@ type NetChecker struct {
 	canaries []canary
 	control  string
 	interval time.Duration
-	dial     DialFunc
-	now      func() time.Time
-	log      *slog.Logger
+	// retryBase is the first re-check delay after a failure (netCheckRetryBase;
+	// tests shorten it).
+	retryBase time.Duration
+	dial      DialFunc
+	now       func() time.Time
+	log       *slog.Logger
 
 	mu   sync.Mutex
 	last NetStatus
@@ -199,11 +210,12 @@ func ValidateAddr(addr string) error {
 // address (they may name internal hosts).
 func NewNetChecker(cfg NetCheckConfig) (*NetChecker, error) {
 	c := &NetChecker{
-		control:  cfg.ControlAddr,
-		interval: cfg.Interval,
-		dial:     cfg.Dial,
-		now:      cfg.Now,
-		log:      cfg.Logger,
+		control:   cfg.ControlAddr,
+		interval:  cfg.Interval,
+		retryBase: netCheckRetryBase,
+		dial:      cfg.Dial,
+		now:       cfg.Now,
+		log:       cfg.Logger,
 	}
 	if c.interval == 0 {
 		c.interval = DefaultNetCheckInterval
@@ -384,18 +396,39 @@ func (c *NetChecker) Status() NetStatus {
 	return st
 }
 
-// Run checks once at once, then every interval, until ctx ends. It blocks, so
-// start it with go.
+// nextCheckDelay is how long Run waits after a check that ended in state. A
+// failed result is re-checked sooner (retry doubles from retryBase, capped at
+// the interval); any other result resets the backoff and waits a full interval.
+// It returns the delay and the retry value to pass in next time.
+func nextCheckDelay(state IsolationState, retry, retryBase, interval time.Duration) (wait, nextRetry time.Duration) {
+	if state != IsolationFailed {
+		return interval, 0
+	}
+	if retry == 0 {
+		retry = retryBase
+	} else {
+		retry *= 2
+	}
+	if retry > interval {
+		retry = interval
+	}
+	return retry, retry
+}
+
+// Run checks once at once, then every interval (sooner after a failed result,
+// see netCheckRetryBase), until ctx ends. It blocks, so start it with go.
 func (c *NetChecker) Run(ctx context.Context) {
-	c.Check(ctx)
-	t := time.NewTicker(c.interval)
-	defer t.Stop()
+	var retry time.Duration
 	for {
+		st := c.Check(ctx)
+		var wait time.Duration
+		wait, retry = nextCheckDelay(st.State, retry, c.retryBase, c.interval)
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
-			c.Check(ctx)
 		}
 	}
 }

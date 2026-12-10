@@ -583,7 +583,7 @@ Daemon do builder (`zeep-builder`):
 | `BUILDER_CANARY_PUBLIC_ADDR` | `1.1.1.1:443` | `host:port` público que o autoteste espera inacessível. `off` ou vazio desativa. |
 | `BUILDER_CANARY_ORBIT_ADDR` | nenhum | `host:port` do Orbit visto do builder, esperado inacessível. O chart e a base do Kustomize já definem. |
 | `BUILDER_CANARY_EXTRA_ADDRS` | nenhum | `host:port` extras separados por vírgula, esperados inacessíveis (no máximo 8). |
-| `BUILDER_NETWORK_CHECK_INTERVAL` | `5m` | Período entre autotestes; no mínimo `30s`. |
+| `BUILDER_NETWORK_CHECK_INTERVAL` | `5m` | Período entre autotestes; no mínimo `30s`. Depois de um resultado `failed` o builder verifica de novo mais cedo (15 s, dobrando até este período), porque um pod recém-iniciado pode rodar a primeira verificação antes de a plataforma aplicar a política de rede ao novo IP; uma configuração realmente errada continua falhando. |
 | `BUILDER_OFFLINE_STEPS` | `off` | `off`, `auto` ou `on`: executa `typecheck`, `lint` e `build` sem `connect` nem `bind` TCP (Landlock). Veja [Passos de código offline](#offline-steps). |
 
 Registry proxy (`zeep-registry-proxy`):

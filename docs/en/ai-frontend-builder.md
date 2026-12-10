@@ -583,7 +583,7 @@ Builder daemon (`zeep-builder`):
 | `BUILDER_CANARY_PUBLIC_ADDR` | `1.1.1.1:443` | Public `host:port` the self-test expects to be unreachable. `off` or empty disables it. |
 | `BUILDER_CANARY_ORBIT_ADDR` | none | Orbit `host:port` as seen from the builder, expected to be unreachable. The chart and the Kustomize base set it. |
 | `BUILDER_CANARY_EXTRA_ADDRS` | none | Comma-separated extra `host:port` expected to be unreachable (at most 8). |
-| `BUILDER_NETWORK_CHECK_INTERVAL` | `5m` | Period between self-tests; at least `30s`. |
+| `BUILDER_NETWORK_CHECK_INTERVAL` | `5m` | Period between self-tests; at least `30s`. After a `failed` result the builder re-checks sooner (15 s, doubling up to this period), because a pod that has just started can run its first check before the platform attaches the network policy to its new IP; a real misconfiguration keeps failing. |
 | `BUILDER_OFFLINE_STEPS` | `off` | `off`, `auto` or `on`: run `typecheck`, `lint` and `build` without TCP connect or bind (Landlock). See [Offline code steps](#offline-steps). |
 
 Registry proxy (`zeep-registry-proxy`):
