@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- **CI runs the Python SDK tests** (`python -m unittest discover -s tests` in `clients/python`, Python 3.9 and 3.12). They were never run in CI. (#161)
+
 ### Fixed
 
 - **Python SDK: `login()` and `register()` no longer crash, and every response is built tolerantly.** `AuthResponse` required `refresh_token` and `user`, but login returns only `token` and `refresh_token` and register returns only `token`, so both raised `TypeError`. Both fields are now optional. `ListResponse`, `FileResponse` and `AuthResponse` are built through `from_dict`, which ignores keys the SDK doesn't know. `files.upload` now raises `OrbitError` on HTTP errors like every other method (it raised `urllib.error.HTTPError`). The README example used `file["id"]` on a dataclass. (#160, #162)
