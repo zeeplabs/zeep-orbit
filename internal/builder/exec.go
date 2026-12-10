@@ -273,6 +273,9 @@ type ExecConfig struct {
 	// DiskCheckInterval is how often a running step's session size is
 	// measured (default 5s).
 	DiskCheckInterval time.Duration
+	// Offline runs the typecheck, lint and build steps with TCP connect and
+	// bind restricted by Landlock (see offline.go). The zero value is off.
+	Offline OfflineConfig
 	// MaxNpmCacheBytes caps the shared npm cache (NpmCache, default 2 GiB).
 	// When a step ends with the cache over the cap and no other step is
 	// running, the cache is emptied; npm refills it from the registry proxy.
@@ -676,6 +679,14 @@ func (e *Executor) execute(ctx context.Context, root string, step BuildStep, pre
 
 	if step == StepInstall && e.cfg.NpmRegistry != "" {
 		if err := e.checkRegistry(ctx); err != nil {
+			return BuildResult{}, err
+		}
+	}
+	// The three code steps never need the network (the dependencies are
+	// installed): with offline steps on they run through the Landlock helper.
+	// Install is never wrapped, it must reach the registry proxy.
+	if step != StepInstall {
+		if bin, args, err = e.offlineWrap(bin, args); err != nil {
 			return BuildResult{}, err
 		}
 	}

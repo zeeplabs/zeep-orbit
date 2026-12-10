@@ -126,6 +126,7 @@ Relevant values (see `charts/zeep-orbit/values.yaml` for the full list):
 | `builder.networkCheck.publicAddr` | `""` | Public canary `host:port` (empty = `1.1.1.1:443`, `off` disables it). |
 | `builder.networkCheck.extraAddrs` | `[]` | Extra `host:port` canaries that must be unreachable. |
 | `builder.networkCheck.interval` | `""` | Period between self-tests (empty = `5m`, minimum `30s`). |
+| `builder.offlineSteps` | `""` | `off` (empty), `auto` or `on`: sets `BUILDER_OFFLINE_STEPS` on the builder. Any other value fails `helm template`. |
 | `builder.registryProxy.upstreams` | `https://registry.npmjs.org` | Becomes `REGISTRY_PROXY_UPSTREAMS`. |
 | `builder.registryProxy.tokenDefault`, `tokenCompany` | empty | Stored in a Secret of their own (`<fullname>-registry-proxy`, rendered only when a token is set) and exposed only to the proxy as `REGISTRY_PROXY_TOKEN_DEFAULT` and `REGISTRY_PROXY_TOKEN_COMPANY`. They are not in the main chart Secret, which the Orbit pods load whole with `envFrom`. |
 | `builder.nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | `{}`, `[]`, `{}`, empty | Kubernetes only. Scheduling of the builder pod. Empty renders nothing, so the default manifests are unchanged. |
@@ -428,6 +429,28 @@ A check sends only a TCP handshake (3 second timeout) and closes the connection 
 
 On a platform where the shipped manifests apply (Compose, Helm, Kustomize) you set nothing and get the defaults. Everywhere else, set the three canary variables on the builder container, create the isolation with your platform's mechanism, and read `GET /dashboard/api/builder/status`.
 
+### Offline code steps {#offline-steps}
+
+The builder runs code the agent wrote in three steps: `typecheck` (`tsc -b`), `lint` (`npm run lint`) and `build` (`vite build`). None of them needs the network, because the dependencies are already installed. With `BUILDER_OFFLINE_STEPS` on, those three steps run through a helper that first restricts TCP `connect` and `bind` with [Landlock](https://docs.kernel.org/userspace-api/landlock.html), a Linux security module, and then runs the real command. The restriction is inherited by every process the step starts and cannot be lifted by them. It needs no extra capability and no change to the seccomp profile: the container keeps `drop: [ALL]`, the default seccomp profile, `runAsNonRoot` and the read-only root filesystem. The `install` step is never restricted: it must reach the registry proxy.
+
+| Value | Behavior |
+|-------|----------|
+| `off` (default, also empty) | The steps run as before. |
+| `auto` | Use the restriction where the host supports it. Where it does not, run the steps unrestricted and log one warning at start-up. |
+| `on` | Require it. Where the host cannot provide it, the three code steps fail with `offline_unavailable` (HTTP 424, an environment problem the agent shows to the user, not something the model can fix). |
+
+At start-up the builder asks the kernel for its Landlock ABI (TCP rules need version 4 or newer, Linux 6.7+) and then **proves** the restriction works: it opens a loopback listener, checks that a plain connect succeeds, and checks that the same connect through the helper is refused with `EACCES`. Only then is the state `active`. The result (`off`, `active` or `unavailable`) is logged once with a reason code (`landlock_unavailable`, `landlock_abi_too_old`, `self_test_not_blocked`, `self_test_error`) and reported by the builder's health answer as `offline_steps`.
+
+**This is defense in depth, not network isolation.** Landlock's network rules cover **TCP only**:
+
+- UDP (including DNS to the resolver), ICMP and Unix sockets are **not** covered, so code in a step can still send UDP datagrams, the DNS channel described under [What it does not protect against](#isolation-model). Platform isolation and the [network self-test](#network-self-test) stay necessary.
+- It depends on the kernel: Linux with Landlock network rules (6.7 or newer), on amd64 or arm64. Measured on an EKS Auto Mode dev cluster: Landlock ABI 7 from a pod with the chart's securityContext. It is a Linux-only feature; on any other host the state is `unavailable`.
+- **Compatibility risk.** A project whose `lint` or `build` fetches from the network at step time (for example a Vite plugin that downloads a font) fails with `EACCES` where it worked before. Install-time downloads already fail under `--ignore-scripts`; build-time ones are the new surface. That is why the default is `off`.
+
+**Measured.** In a container with the chart's flags (uid 1000, all capabilities dropped, read-only root, default seccomp), the default template installed normally and then `tsc -b`, `npm run lint` and `vite build` through the helper all exited `0` and produced the bundle, while a TCP connect from the same helper failed with `EACCES` and the same connect without the helper succeeded.
+
+Set it with `BUILDER_OFFLINE_STEPS` on the builder (Helm: `builder.offlineSteps`, Compose: `BUILDER_OFFLINE_STEPS` in `.env`, Kustomize: patch the env in your overlay).
+
 ## Preview security
 
 The preview serves static output generated from untrusted code, so it must not run with the dashboard's privileges. Three measures are applied together:
@@ -560,6 +583,7 @@ Builder daemon (`zeep-builder`):
 | `BUILDER_CANARY_ORBIT_ADDR` | none | Orbit `host:port` as seen from the builder, expected to be unreachable. The chart and the Kustomize base set it. |
 | `BUILDER_CANARY_EXTRA_ADDRS` | none | Comma-separated extra `host:port` expected to be unreachable (at most 8). |
 | `BUILDER_NETWORK_CHECK_INTERVAL` | `5m` | Period between self-tests; at least `30s`. |
+| `BUILDER_OFFLINE_STEPS` | `off` | `off`, `auto` or `on`: run `typecheck`, `lint` and `build` without TCP connect or bind (Landlock). See [Offline code steps](#offline-steps). |
 
 Registry proxy (`zeep-registry-proxy`):
 

@@ -126,6 +126,7 @@ Valores relevantes (veja `charts/zeep-orbit/values.yaml` para a lista completa):
 | `builder.networkCheck.publicAddr` | `""` | `host:port` do canário público (vazio = `1.1.1.1:443`, `off` desativa). |
 | `builder.networkCheck.extraAddrs` | `[]` | `host:port` extras que devem estar inacessíveis. |
 | `builder.networkCheck.interval` | `""` | Período entre autotestes (vazio = `5m`, mínimo `30s`). |
+| `builder.offlineSteps` | `""` | `off` (vazio), `auto` ou `on`: define `BUILDER_OFFLINE_STEPS` no builder. Qualquer outro valor faz o `helm template` falhar. |
 | `builder.registryProxy.upstreams` | `https://registry.npmjs.org` | Vira `REGISTRY_PROXY_UPSTREAMS`. |
 | `builder.registryProxy.tokenDefault`, `tokenCompany` | vazio | Guardados em um Secret próprio (`<fullname>-registry-proxy`, renderizado somente quando um token está definido) e expostos apenas ao proxy como `REGISTRY_PROXY_TOKEN_DEFAULT` e `REGISTRY_PROXY_TOKEN_COMPANY`. Não estão no Secret principal do chart, que os Pods do Orbit carregam inteiro com `envFrom`. |
 | `builder.nodeSelector`, `tolerations`, `affinity`, `priorityClassName` | `{}`, `[]`, `{}`, vazio | Somente Kubernetes. Agendamento do pod do builder. Vazio não renderiza nada, então os manifests padrão não mudam. |
@@ -428,6 +429,28 @@ Cada verificação envia só um handshake TCP (timeout de 3 segundos) e fecha a 
 
 Numa plataforma em que os manifests entregues se aplicam (Compose, Helm, Kustomize) você não define nada e recebe os padrões. Nas demais, defina as três variáveis de canário no container do builder, crie o isolamento com o mecanismo da sua plataforma e leia `GET /dashboard/api/builder/status`.
 
+### Passos de código offline {#offline-steps}
+
+O builder executa código que o agente escreveu em três passos: `typecheck` (`tsc -b`), `lint` (`npm run lint`) e `build` (`vite build`). Nenhum deles precisa de rede, porque as dependências já estão instaladas. Com `BUILDER_OFFLINE_STEPS` ligado, esses três passos rodam por um helper que primeiro restringe o `connect` e o `bind` TCP com o [Landlock](https://docs.kernel.org/userspace-api/landlock.html), um módulo de segurança do Linux, e depois executa o comando real. A restrição é herdada por todo processo que o passo inicia e não pode ser removida por eles. Não exige capability extra nem mudança no perfil seccomp: o container mantém `drop: [ALL]`, o seccomp padrão, `runAsNonRoot` e o sistema de arquivos raiz somente leitura. O passo `install` nunca é restringido: ele precisa alcançar o registry proxy.
+
+| Valor | Comportamento |
+|-------|---------------|
+| `off` (padrão, também vazio) | Os passos rodam como antes. |
+| `auto` | Usa a restrição onde o host suporta. Onde não suporta, roda os passos sem restrição e registra um aviso na inicialização. |
+| `on` | Exige a restrição. Onde o host não consegue fornecê-la, os três passos de código falham com `offline_unavailable` (HTTP 424, um problema de ambiente que o agente mostra ao usuário, não algo que o modelo possa corrigir). |
+
+Na inicialização o builder pergunta ao kernel a versão do ABI do Landlock (as regras TCP exigem a versão 4 ou mais nova, Linux 6.7+) e então **prova** que a restrição funciona: abre um listener em loopback, confere que uma conexão simples funciona e confere que a mesma conexão pelo helper é recusada com `EACCES`. Só então o estado é `active`. O resultado (`off`, `active` ou `unavailable`) é registrado uma vez com um código de razão (`landlock_unavailable`, `landlock_abi_too_old`, `self_test_not_blocked`, `self_test_error`) e informado pela resposta de saúde do builder como `offline_steps`.
+
+**Isto é defesa em camadas, não isolamento de rede.** As regras de rede do Landlock cobrem **só TCP**:
+
+- UDP (incluindo DNS para o resolvedor), ICMP e sockets Unix **não** são cobertos, então o código de um passo ainda pode enviar datagramas UDP, o canal de DNS descrito em [O que ele não protege](#isolation-model). O isolamento da plataforma e o [autoteste de rede](#network-self-test) continuam necessários.
+- Depende do kernel: Linux com regras de rede do Landlock (6.7 ou mais novo), em amd64 ou arm64. Medido num cluster de dev do EKS Auto Mode: Landlock ABI 7 a partir de um pod com o securityContext do chart. É um recurso só de Linux; em qualquer outro host o estado é `unavailable`.
+- **Risco de compatibilidade.** Um projeto cujo `lint` ou `build` busca algo na rede durante o passo (por exemplo, um plugin do Vite que baixa uma fonte) falha com `EACCES` onde antes funcionava. Downloads na instalação já falham com `--ignore-scripts`; os feitos no build são a superfície nova. Por isso o padrão é `off`.
+
+**Medido.** Num container com as flags do chart (uid 1000, todas as capabilities removidas, raiz somente leitura, seccomp padrão), o template padrão instalou normalmente e depois `tsc -b`, `npm run lint` e `vite build` pelo helper terminaram com `0` e geraram o bundle, enquanto uma conexão TCP do mesmo helper falhou com `EACCES` e a mesma conexão sem o helper funcionou.
+
+Defina com `BUILDER_OFFLINE_STEPS` no builder (Helm: `builder.offlineSteps`, Compose: `BUILDER_OFFLINE_STEPS` no `.env`, Kustomize: faça patch do env no seu overlay).
+
 ## Segurança do preview {#preview-security}
 
 O preview serve uma saída estática gerada a partir de código não confiável, portanto não deve rodar com os privilégios do dashboard. Três medidas são aplicadas em conjunto:
@@ -560,6 +583,7 @@ Daemon do builder (`zeep-builder`):
 | `BUILDER_CANARY_ORBIT_ADDR` | nenhum | `host:port` do Orbit visto do builder, esperado inacessível. O chart e a base do Kustomize já definem. |
 | `BUILDER_CANARY_EXTRA_ADDRS` | nenhum | `host:port` extras separados por vírgula, esperados inacessíveis (no máximo 8). |
 | `BUILDER_NETWORK_CHECK_INTERVAL` | `5m` | Período entre autotestes; no mínimo `30s`. |
+| `BUILDER_OFFLINE_STEPS` | `off` | `off`, `auto` ou `on`: executa `typecheck`, `lint` e `build` sem `connect` nem `bind` TCP (Landlock). Veja [Passos de código offline](#offline-steps). |
 
 Registry proxy (`zeep-registry-proxy`):
 

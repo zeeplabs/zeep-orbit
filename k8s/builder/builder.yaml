@@ -87,6 +87,9 @@ spec:
             # BUILDER_NETWORK_CHECK_INTERVAL. Patch them in your overlay.
             - name: BUILDER_CANARY_ORBIT_ADDR
               value: "zeep-orbit:80"
+            # Optional, off by default: BUILDER_OFFLINE_STEPS=auto|on runs
+            # typecheck, lint and build with TCP connect/bind restricted
+            # (Landlock, Linux 6.7+; UDP/DNS not covered). Patch it in your overlay.
           resources:
             requests:
               memory: "512Mi"

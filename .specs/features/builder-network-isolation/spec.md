@@ -158,7 +158,7 @@ What this proves: the reachability pattern T1 relies on exists on Docker/Compose
 
 **Why it matters more now**: Landlock (T2b) is the only **active** control in this feature that works on any Linux host with kernel >= 6.7 and Landlock enabled, whichever orchestrator runs the builder (Compose, Swarm, ECS, Nomad, Podman, plain Docker, Kubernetes). It does not depend on a CNI, a security group or an internal network. Its limits stay: TCP only (UDP and DNS stay open), kernel/LSM-dependent, and projects that fetch at build time break.
 
-**Status**: `t2-feasibility.md` concludes that the literal approach (empty network namespace) **cannot** be done without loosening seccomp or adding a capability, so it is **not planned**. The recommended alternative is Landlock TCP restriction (no loosening; partial: TCP only, kernel-dependent). **Needs a human decision** before any implementation. If approved, acceptance criteria:
+**Status**: `t2-feasibility.md` concludes that the literal approach (empty network namespace) **cannot** be done without loosening seccomp or adding a capability, so it is **not planned**. The alternative, Landlock TCP restriction (no loosening; partial: TCP only, kernel-dependent), was **approved by the maintainer after the dev-cluster probe (Landlock ABI 7) and is implemented in PR-4**, default off. Acceptance criteria:
 
 1. `BUILDER_OFFLINE_STEPS=auto|on|off`, default `off` (no change for existing installs). `auto`: use it when the kernel supports it, else log once and continue unrestricted. `on`: when unsupported, the three steps fail with a clear error and the state is reported to Orbit.
 2. `install` is never restricted (it must reach the registry proxy). Preview, commit and snapshot flows are unchanged.

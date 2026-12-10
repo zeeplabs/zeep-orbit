@@ -115,6 +115,13 @@ spec:
             - name: BUILDER_NETWORK_CHECK_INTERVAL
               value: {{ . | quote }}
             {{- end }}
+            {{- with .Values.builder.offlineSteps }}
+            {{- if not (has . (list "off" "auto" "on")) }}
+            {{- fail "builder.offlineSteps must be off, auto or on" }}
+            {{- end }}
+            - name: BUILDER_OFFLINE_STEPS
+              value: {{ . | quote }}
+            {{- end }}
           resources:
             {{- toYaml .Values.builder.resources | nindent 12 }}
           # The daemon rejects every unsigned request (even /v1/health), so
