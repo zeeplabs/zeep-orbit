@@ -1,6 +1,6 @@
 [project]
 name = "zeeplabs-orbit-client"
-version = "0.1.1"
+version = "0.1.2"
 description = "Python client for Zeep Orbit — auto-generated REST APIs for your apps"
 readme = "README.md"
 requires-python = ">=3.9"

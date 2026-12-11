@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -95,19 +96,26 @@ type canaryOutcome int
 const (
 	outcomeReachable    canaryOutcome = iota // the TCP handshake completed
 	outcomeBlocked                           // refused, unreachable, filtered (timeout) or denied
-	outcomeUnresolvable                      // the name did not resolve
+	outcomeUnresolvable                      // the name did not resolve: not tested
 	outcomeError                             // a local error says nothing about the network
 )
 
+// definitiveNegative reports whether the attempt proved that the destination
+// is blocked. Only a connect that resolved and was then refused, unreachable,
+// filtered or denied does. A name that did not resolve proves nothing: from
+// inside the container a wrong canary name gives the same answer as isolation
+// (Docker's internal-network resolver answers SERVFAIL for both), so counting
+// it would let a canary with a typo never fail (issue #156). It is not a
+// failure either: on an internal-only network it is the expected answer.
 func (o canaryOutcome) definitiveNegative() bool {
-	return o == outcomeBlocked || o == outcomeUnresolvable
+	return o == outcomeBlocked
 }
 
 // classifyDialError maps the error of a failed connect to an outcome. A DNS
-// error is "unresolvable" (the name was not even found: on an internal-only
-// network this is the expected answer); a refusal, an unreachable route, a
-// permission error or a timeout after the name resolved is "blocked"; anything
-// else (fd exhaustion, shutdown cancellation...) is a local error.
+// error is "unresolvable" (the canary was not tested, see definitiveNegative);
+// a refusal, an unreachable route, a permission error or a timeout after the
+// name resolved is "blocked"; anything else (fd exhaustion, shutdown
+// cancellation...) is a local error.
 func classifyDialError(err error) canaryOutcome {
 	if err == nil {
 		return outcomeReachable
@@ -190,6 +198,9 @@ type NetChecker struct {
 	mu   sync.Mutex
 	last NetStatus
 	have bool
+	// unresolved holds the ids of the canaries that did not resolve at the
+	// last check, to warn only when that set changes.
+	unresolved []string
 }
 
 // ValidateAddr checks that addr is "host:port" with a numeric port in 1-65535
@@ -326,9 +337,17 @@ func (c *NetChecker) Check(ctx context.Context) NetStatus {
 	}
 	wg.Wait()
 
+	var unresolved []string
+	for i, r := range results {
+		if r == outcomeUnresolvable {
+			unresolved = append(unresolved, c.canaries[i].id)
+		}
+	}
+	sort.Strings(unresolved)
+
 	st := c.evaluate(results, controlOutcome)
 	st.CheckedAt = c.now()
-	c.store(st)
+	c.store(st, unresolved)
 	return st
 }
 
@@ -365,12 +384,19 @@ func (c *NetChecker) evaluate(results []canaryOutcome, control canaryOutcome) Ne
 	}
 }
 
-// store keeps st and logs transitions (info) and failures (warn), by id only.
-func (c *NetChecker) store(st NetStatus) {
+// store keeps st and logs transitions (info), failures (warn) and a change in
+// the set of canaries that did not resolve (warn), by id only.
+func (c *NetChecker) store(st NetStatus, unresolved []string) {
 	c.mu.Lock()
 	prev, had := c.last, c.have
-	c.last, c.have = st, true
+	prevUnresolved := c.unresolved
+	c.last, c.have, c.unresolved = st, true, unresolved
 	c.mu.Unlock()
+
+	if len(unresolved) > 0 && !slices.Equal(unresolved, prevUnresolved) {
+		c.log.Warn("network isolation canary did not resolve and was not tested; if its name is wrong it can never fail",
+			"canaries", unresolved)
+	}
 
 	switch {
 	case st.State == IsolationFailed:
