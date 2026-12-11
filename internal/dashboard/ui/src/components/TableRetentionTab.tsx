@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import {
+  ApiError,
   ColumnDef,
   PolicyClause,
   RetentionOutcome,
@@ -15,7 +16,7 @@ import {
 } from "../lib/api";
 import { formatDateTime } from "../lib/format";
 import { Icon } from "@/components/ui/icon";
-import { ConfirmDialog, StatusPill } from "@/components/patterns";
+import { ConfirmDialog, EmptyState, ErrorState, StatusPill } from "@/components/patterns";
 import type { StatusTone } from "@/components/patterns/StatusPill";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -70,8 +71,32 @@ export function referenceColumns(columns: ColumnDef[]): string[] {
 }
 
 export default function TableRetentionTab({ appId, tableName, columns }: TableRetentionTabProps) {
-  const { data: retention, isLoading } = useTableRetention(appId, tableName);
+  const { t } = useTranslation();
+  const { data: retention, isLoading, error, refetch } = useTableRetention(appId, tableName);
   if (isLoading) return null;
+  // Every retention endpoint is admin-only (the GET too). Without this, an
+  // editor's 403 left `retention` undefined and the tab showed a blank,
+  // editable form that could never save.
+  if (error instanceof ApiError && error.status === 403) {
+    return (
+      <EmptyState
+        icon="lock"
+        className="py-8"
+        title={t("tableRetention.noAccessTitle")}
+        description={t("tableRetention.noAccessDesc")}
+      />
+    );
+  }
+  if (error) {
+    return (
+      <ErrorState
+        className="py-8"
+        title={t("tableRetention.loadErrorTitle")}
+        description={t("tableRetention.loadErrorDesc")}
+        action={{ label: t("tableRetention.retry"), onClick: () => void refetch() }}
+      />
+    );
+  }
   // Remount the form whenever the saved config changes so its draft starts
   // from what the server holds.
   return (

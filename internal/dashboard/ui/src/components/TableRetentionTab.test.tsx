@@ -1,7 +1,7 @@
 import { describe, test, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import type { ColumnDef, TableRetention, TableRetentionInput } from '@/lib/api'
+import { ApiError, type ColumnDef, type TableRetention, type TableRetentionInput } from '@/lib/api'
 import TableRetentionTab from './TableRetentionTab'
 
 // The hooks hit the dashboard API through react-query; the tab is tested against
@@ -10,10 +10,12 @@ let retention: TableRetention | null = null
 const saveMutate = vi.fn<(input: TableRetentionInput) => Promise<TableRetention>>()
 const previewMutate = vi.fn<(input: TableRetentionInput) => void>()
 let previewData: { count: number } | undefined
+let retentionError: Error | null = null
+const refetch = vi.fn()
 
 vi.mock('@/lib/api', async (orig) => ({
   ...(await orig<typeof import('@/lib/api')>()),
-  useTableRetention: () => ({ data: retention, isLoading: false }),
+  useTableRetention: () => ({ data: retentionError ? undefined : retention, isLoading: false, error: retentionError, refetch }),
   useSetTableRetention: () => ({ mutateAsync: saveMutate, isPending: false }),
   useDeleteTableRetention: () => ({ mutateAsync: vi.fn(), isPending: false }),
   usePreviewTableRetention: () => ({
@@ -38,6 +40,8 @@ beforeAll(() => {
 beforeEach(() => {
   retention = null
   previewData = undefined
+  retentionError = null
+  refetch.mockReset()
   saveMutate.mockReset()
   saveMutate.mockResolvedValue({} as TableRetention)
   previewMutate.mockReset()
@@ -126,5 +130,22 @@ describe('TableRetentionTab', () => {
       clauses: [{ column: 'title', operator: '=', value_source: 'literal', value: 'draft' }],
       enabled: true,
     })
+  })
+
+  test('an editor (403) sees a no-access state, not an editable form', () => {
+    retentionError = new ApiError('forbidden', 403)
+    renderTab()
+    expect(screen.getByText(/only app admins can manage retention/i)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^save/i })).not.toBeInTheDocument()
+    expect(screen.queryByRole('combobox', { name: /reference column/i })).not.toBeInTheDocument()
+  })
+
+  test('another load error shows a retry instead of a blank form', async () => {
+    retentionError = new ApiError('internal error', 500)
+    renderTab()
+    expect(screen.getByRole('alert')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /^save/i })).not.toBeInTheDocument()
+    await userEvent.setup().click(screen.getByRole('button', { name: /try again/i }))
+    expect(refetch).toHaveBeenCalledTimes(1)
   })
 })
