@@ -1,8 +1,5 @@
 from __future__ import annotations
 
-from typing import Optional
-from urllib.request import Request
-
 from .types import FileResponse
 
 
@@ -21,29 +18,20 @@ class FilesClient:
         body = header.encode() + data + footer.encode()
         content_type = f"multipart/form-data; boundary={boundary}"
 
-        url = self._client._url(self._path(""))
-        req = Request(
-            url,
-            data=body,
-            headers={
-                "Authorization": f"Bearer {self._client._config.jwt}",
-                "Content-Type": content_type,
-            },
-            method="POST",
+        result = self._client._request(
+            "POST", self._path(""),
+            headers={"Content-Type": content_type},
+            raw_body=body,
         )
-        from urllib.request import urlopen
-        with urlopen(req) as resp:
-            import json
-            result = json.loads(resp.read())
-            return FileResponse(**result)
+        return FileResponse.from_dict(result)
 
     def list(self, limit: int = 50, offset: int = 0) -> list[FileResponse]:
         data = self._client._request("GET", self._path(f"?limit={limit}&offset={offset}"))
-        return [FileResponse(**f) for f in data]
+        return [FileResponse.from_dict(f) for f in data]
 
     def get(self, id: str) -> FileResponse:
         data = self._client._request("GET", self._path(id))
-        return FileResponse(**data)
+        return FileResponse.from_dict(data)
 
     def delete(self, id: str) -> None:
         self._client._request("DELETE", self._path(id))
