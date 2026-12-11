@@ -195,6 +195,15 @@ func validateTableInput(t AppTableRow, endUserAuth bool, otherTables []AppTableR
 		return err
 	}
 
+	// A partial index's condition is compiled here, before any DDL, so a
+	// claim, an operator outside the allowlist or an unknown column is
+	// refused up front (issue #78).
+	for _, idx := range t.Indexes {
+		if _, err := provisioner.BuildIndexPredicate(idx.Where, t.Columns); err != nil {
+			return fmt.Errorf("table %s, index %s: %w", t.Name, idx.Name, err)
+		}
+	}
+
 	return nil
 }
 

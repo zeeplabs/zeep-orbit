@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Partial unique indexes: an index can take an optional condition.** `orbit_add_table_index` and the dashboard's index form accept `where`, in the same structured clause format as row policies (column, operator from the same allowlist, literal value, `AND`/`OR`), and create `CREATE UNIQUE INDEX ... WHERE (...)`. Example: at most one `open` order per email, any number of `closed` ones. A violation answers `409` like any unique index. A condition with a JWT claim, an operator outside the allowlist or an unknown column is refused before any DDL. Indexes without a condition are unchanged. (#78)
+
 ### Fixed
 
 - **AI builder: the network isolation banner no longer lingers after a builder restart.** A pod that has just started can run its first self-test before the platform attaches the network policy to its new IP, so the first result was `failed` and the next check came 5 minutes later. After a `failed` result the builder now re-checks after 15 s, doubling up to the normal interval, and goes back to the normal rhythm once a check passes. A real misconfiguration keeps failing and is reported as before.

@@ -3,6 +3,7 @@ package dashboard
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/zeeplabs/zeep-orbit/internal/config"
@@ -217,5 +218,101 @@ func TestAddTableIndexForUser_RecordsAudit(t *testing.T) {
 	}
 	if count != 1 {
 		t.Fatalf("expected 1 audit_log row for app.table_index.create, got %d", count)
+	}
+}
+
+// TestAddTableIndexForUser_PartialUniquePersistsWhere covers issue #78: the
+// optional where condition is applied and persisted with the index.
+func TestAddTableIndexForUser_PartialUniquePersistsWhere(t *testing.T) {
+	pool, h, actors, _, _ := appsHandlerTestPool(t)
+	defer pool.Close()
+	ctx := context.Background()
+
+	app, err := h.CreateAppForUser(ctx, actors["loner"], AppRequestBody{Name: "idx-partial-app"}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateAppForUser: %v", err)
+	}
+	table, err := h.CreateAppTableForUser(ctx, actors["loner"], app.ID, TableRequestBody{
+		Name: "orders",
+		Columns: []config.ColumnConfig{
+			{Name: "email", Type: "text"},
+			{Name: "status", Type: "text"},
+		},
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateAppTableForUser: %v", err)
+	}
+
+	where := []config.IndexCondition{{Column: "status", Operator: "=", Value: "open"}}
+	updated, err := h.AddTableIndexForUser(ctx, actors["loner"], app.ID, table.Name, config.IndexConfig{
+		Name: "one_open_per_email", Columns: []string{"email"}, Unique: true, Where: where,
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("AddTableIndexForUser: %v", err)
+	}
+	if len(updated.Indexes) != 1 || len(updated.Indexes[0].Where) != 1 || updated.Indexes[0].Where[0] != where[0] {
+		t.Fatalf("where not persisted: %+v", updated.Indexes)
+	}
+
+	var def string
+	if err := pool.QueryRow(ctx,
+		`SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = $2`,
+		schemaNameForDB(app.Name), "one_open_per_email",
+	).Scan(&def); err != nil {
+		t.Fatalf("read indexdef: %v", err)
+	}
+	if !strings.Contains(def, "WHERE") {
+		t.Fatalf("expected a partial index, got %q", def)
+	}
+}
+
+// TestAddTableIndexForUser_WhereClaimRejectedBeforeDDL covers issue #78's
+// acceptance criterion: a condition using a JWT claim, an operator outside
+// the allowlist or an unknown column is refused before any DDL runs.
+func TestAddTableIndexForUser_WhereClaimRejectedBeforeDDL(t *testing.T) {
+	pool, h, actors, _, _ := appsHandlerTestPool(t)
+	defer pool.Close()
+	ctx := context.Background()
+
+	app, err := h.CreateAppForUser(ctx, actors["loner"], AppRequestBody{Name: "idx-partial-bad-app"}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateAppForUser: %v", err)
+	}
+	table, err := h.CreateAppTableForUser(ctx, actors["loner"], app.ID, TableRequestBody{
+		Name: "orders",
+		Columns: []config.ColumnConfig{
+			{Name: "email", Type: "text"},
+			{Name: "status", Type: "text"},
+		},
+	}, "127.0.0.1")
+	if err != nil {
+		t.Fatalf("CreateAppTableForUser: %v", err)
+	}
+
+	bad := map[string][]config.IndexCondition{
+		"claim":    {{Column: "email", Operator: "=", ValueSource: "claim", Value: "email"}},
+		"operator": {{Column: "status", Operator: "LIKE", Value: "o%"}},
+		"column":   {{Column: "no_such_column", Operator: "=", Value: "x"}},
+	}
+	for name, where := range bad {
+		idxName := "bad_" + name + "_idx"
+		_, err = h.AddTableIndexForUser(ctx, actors["loner"], app.ID, table.Name, config.IndexConfig{
+			Name: idxName, Columns: []string{"email"}, Unique: true, Where: where,
+		}, "127.0.0.1")
+		var valErr *ValidationError
+		if !errors.As(err, &valErr) {
+			t.Fatalf("%s: expected *ValidationError, got %v (%T)", name, err, err)
+		}
+
+		var exists bool
+		if err := pool.QueryRow(ctx,
+			`SELECT EXISTS(SELECT 1 FROM pg_indexes WHERE schemaname = $1 AND indexname = $2)`,
+			schemaNameForDB(app.Name), idxName,
+		).Scan(&exists); err != nil {
+			t.Fatalf("check index: %v", err)
+		}
+		if exists {
+			t.Fatalf("%s: index %q was created despite the rejection", name, idxName)
+		}
 	}
 }
