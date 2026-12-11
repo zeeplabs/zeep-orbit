@@ -459,6 +459,9 @@ export function useTableRetention(
     queryKey: ['table-retention', appId, table],
     queryFn: () => apiFetch<TableRetention | null>(retentionPath(appId, table)),
     enabled: Boolean(appId) && Boolean(table),
+    // 403 (not an app admin) and 404 will not change on a retry.
+    retry: (count, error) =>
+      !(error instanceof ApiError && (error.status === 403 || error.status === 404)) && count < 2,
   })
 }
 
