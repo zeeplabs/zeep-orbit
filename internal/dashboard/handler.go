@@ -1470,6 +1470,23 @@ func (h *Handler) UpdateAppTable(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Same reasoning for an index that already exists: ensureIndexes uses
+	// CREATE INDEX IF NOT EXISTS, which never rebuilds it, so accepting a
+	// changed definition (columns, unique or the partial-index condition)
+	// would persist metadata while Postgres keeps enforcing the old index.
+	// There is no drop-index endpoint to point at, so the way to change one
+	// is a new index under a different name.
+	existingIdx := make(map[string]config.IndexConfig, len(existingTable.Indexes))
+	for _, ix := range existingTable.Indexes {
+		existingIdx[ix.Name] = ix
+	}
+	for _, ix := range body.Indexes {
+		if old, existed := existingIdx[ix.Name]; existed && !old.SameDefinition(ix) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("the definition of existing index %q cannot be changed (columns, unique and where are applied only when the index is created); add a new index with a different name instead", ix.Name)})
+			return
+		}
+	}
+
 	table := AppTableRow{Name: existingTable.Name, RLS: body.RLS, Columns: body.Columns, Indexes: body.Indexes}
 	if err := validateTableInput(table, app.EndUserAuthEnabled(), otherTables); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})

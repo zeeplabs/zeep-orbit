@@ -98,6 +98,35 @@ type IndexConfig struct {
 	Where []IndexCondition `json:"where,omitempty" yaml:"where,omitempty" jsonschema:"optional condition that makes this a partial index (e.g. unique only among rows where status = 'open'); clauses are folded left to right by logic"`
 }
 
+// SameDefinition reports whether two indexes would build the same physical
+// index: same columns in the same order, same uniqueness and the same Where
+// condition. Name is not compared. Used to detect a definition *change* on an
+// already-existing index, never to validate one.
+func (i IndexConfig) SameDefinition(other IndexConfig) bool {
+	if i.Unique != other.Unique || len(i.Columns) != len(other.Columns) || len(i.Where) != len(other.Where) {
+		return false
+	}
+	for n := range i.Columns {
+		if i.Columns[n] != other.Columns[n] {
+			return false
+		}
+	}
+	for n := range i.Where {
+		a, b := i.Where[n], other.Where[n]
+		// An empty value_source means literal.
+		if a.ValueSource == "" {
+			a.ValueSource = "literal"
+		}
+		if b.ValueSource == "" {
+			b.ValueSource = "literal"
+		}
+		if a != b {
+			return false
+		}
+	}
+	return true
+}
+
 // IndexCondition is one clause of an index's Where condition. It mirrors a
 // row policy clause, except that only literal values are accepted: JWT claims
 // do not exist when an index is evaluated.
