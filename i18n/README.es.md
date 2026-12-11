@@ -81,6 +81,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/miapp/tareas
 | **Health por App**     | `GET /{app}/health` para monitoreo y readiness probes    |
 | **Soft Delete**        | Toggle configurable de eliminación lógica (settings del dashboard) |
 | **Retención y Purga**  | Job en background elimina definitivamente filas soft-deleted fuera de la ventana de retención (apagado por defecto, auditado) |
+| **Retención de filas por tabla** | Por tabla, elimina filas cuya columna de fecha (p. ej. `created_at`) supera N días, con condición literal opcional — job en el servidor, por lotes y seguro con varias réplicas, con registro de ejecución que nunca guarda datos de las filas (dashboard + MCP) |
 | **Timeout de Query**   | `statement_timeout` global en las queries de datos de las apps (por defecto 30s, `0` lo desactiva) |
 | **Rate Limiting**      | Sliding window por app y por IP (RPM configurable)       |
 | **Almacenamiento de archivos** | Almacenamiento S3-compatible por app (DO Spaces, AWS, MinIO) |
@@ -493,7 +494,7 @@ Zeep Orbit incluye un servidor [Model Context Protocol](https://modelcontextprot
 - **Autenticación:** dos métodos, ambos resueltos contra el mismo store de Personal Access Token:
   - **Personal Access Token (PAT)** — genera uno en **Dashboard → MCP**, luego envíalo como bearer token. Esto es lo que usan Claude Code, Codex, Cursor y OpenCode.
   - **OAuth 2.1 + PKCE** — registro dinámico de cliente, flujo authorization code, rotación de refresh token, discovery en `/.well-known/oauth-authorization-server`. Esto es lo que usa Claude Desktop en su flujo interactivo de conexión.
-- **Tools expuestas:** 26 tools que cubren gestión de apps/tablas/columnas, claves foráneas, columnas enum, políticas de fila (plantillas y cláusulas avanzadas), modo RLS, webhooks, miembros, tokens e inspección de solo lectura — p. ej. `orbit_create_app`, `orbit_create_table`, `orbit_add_table_column`, `orbit_create_policy_from_template`, `orbit_set_table_rls_mode`, `orbit_create_webhook`. Mismo camino de validación, aprovisionamiento y auditoría que la REST API y el dashboard, sin atajos — lista completa y schemas vía descubrimiento de tools del MCP (`tools/list`).
+- **Tools expuestas:** 28 tools que cubren gestión de apps/tablas/columnas, claves foráneas, columnas enum, políticas de fila (plantillas y cláusulas avanzadas), modo RLS, retención de filas, webhooks, miembros, tokens e inspección de solo lectura — p. ej. `orbit_create_app`, `orbit_create_table`, `orbit_add_table_column`, `orbit_create_policy_from_template`, `orbit_set_table_rls_mode`, `orbit_create_webhook`. Mismo camino de validación, aprovisionamiento y auditoría que la REST API y el dashboard, sin atajos — lista completa y schemas vía descubrimiento de tools del MCP (`tools/list`).
 
 ### Configuración del cliente
 

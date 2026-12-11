@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **Per-table row retention (#79).** An app admin can set, per table, a `timestamptz` reference column (`created_at`, `updated_at`, `deleted_at` or a user column), a number of days (1–36500) and an optional condition in the policy clause format, literal values only. Every 15 minutes one replica deletes the expired rows that match, in batches of 500 with `FOR UPDATE SKIP LOCKED`, as a normal `DELETE` (FKs and `ON DELETE CASCADE` apply; soft delete is bypassed). Rows with a `NULL` reference never match. Each table gets a last-run summary and a run log (counts, outcome, error category; never row values), pruned after 90 days. A dropped or retyped reference or condition column makes the run fail closed and delete nothing. Configured in the table's **Retention** tab, via `GET/PUT/DELETE /dashboard/api/apps/{id}/tables/{table}/retention` (plus `/preview` and `/runs`), or the MCP tools `orbit_get_table_retention` / `orbit_set_table_retention`; changes are audit-logged. Tables without retention are untouched.
+
 ### Fixed
 
 - **AI builder: the network isolation banner no longer lingers after a builder restart.** A pod that has just started can run its first self-test before the platform attaches the network policy to its new IP, so the first result was `failed` and the next check came 5 minutes later. After a `failed` result the builder now re-checks after 15 s, doubling up to the normal interval, and goes back to the normal rhythm once a check passes. A real misconfiguration keeps failing and is reported as before.

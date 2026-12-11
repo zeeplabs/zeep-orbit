@@ -408,6 +408,134 @@ export function useDeleteTablePolicy(
   })
 }
 
+// ----------------------------------------------------------------------------
+// Table row retention (table-row-retention T8). Mirrors the retention handlers
+// in internal/dashboard (admin only). Clauses use literal values only.
+// ----------------------------------------------------------------------------
+
+export type RetentionOutcome = 'ok' | 'partial' | 'error'
+export type RetentionErrorCode = 'invalid_config' | 'fk_violation' | 'timeout' | 'internal'
+
+export interface TableRetention {
+  app_id: string
+  table_name: string
+  column: string
+  days: number
+  clauses: PolicyClause[]
+  enabled: boolean
+  last_run_at: string | null
+  last_deleted: number | null
+  last_outcome: RetentionOutcome | null
+  created_at: string
+  updated_at: string
+}
+
+/** PUT/preview body. Full replace: `clauses` is always sent (an empty array clears them). */
+export interface TableRetentionInput {
+  column: string
+  days: number
+  clauses: PolicyClause[]
+  enabled?: boolean
+}
+
+export interface RetentionRun {
+  id: string
+  table_name: string
+  started_at: string
+  finished_at: string
+  rows_deleted: number
+  status: RetentionOutcome
+  error_code?: RetentionErrorCode
+}
+
+const retentionPath = (appId: string, table: string) =>
+  `/dashboard/api/apps/${appId}/tables/${table}/retention`
+
+export function useTableRetention(
+  appId: string,
+  table: string,
+): UseQueryResult<TableRetention | null> {
+  return useQuery({
+    queryKey: ['table-retention', appId, table],
+    queryFn: () => apiFetch<TableRetention | null>(retentionPath(appId, table)),
+    enabled: Boolean(appId) && Boolean(table),
+  })
+}
+
+export function useSetTableRetention(
+  appId: string,
+  table: string,
+): UseMutationResult<TableRetention, Error, TableRetentionInput> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input: TableRetentionInput) =>
+      apiFetch<TableRetention>(retentionPath(appId, table), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...input, clauses: input.clauses ?? [] }),
+      }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['table-retention', appId, table] })
+      qc.invalidateQueries({ queryKey: ['table-retention-runs', appId, table] })
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}
+
+export function useDeleteTableRetention(
+  appId: string,
+  table: string,
+): UseMutationResult<void, Error, void> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => apiFetch<void>(retentionPath(appId, table), { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['table-retention', appId, table] })
+      qc.invalidateQueries({ queryKey: ['table-retention-runs', appId, table] })
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}
+
+/** Counts the rows a (possibly unsaved) config would delete right now. Deletes nothing. */
+export function usePreviewTableRetention(
+  appId: string,
+  table: string,
+): UseMutationResult<{ count: number }, Error, TableRetentionInput> {
+  return useMutation({
+    mutationFn: (input: TableRetentionInput) =>
+      apiFetch<{ count: number }>(`${retentionPath(appId, table)}/preview`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...input, clauses: input.clauses ?? [] }),
+      }),
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}
+
+export function useTableRetentionRuns(
+  appId: string,
+  table: string,
+  limit = 20,
+  offset = 0,
+): UseQueryResult<RetentionRun[]> {
+  return useQuery({
+    queryKey: ['table-retention-runs', appId, table, limit, offset],
+    queryFn: () =>
+      apiFetch<RetentionRun[]>(
+        `${retentionPath(appId, table)}/runs?limit=${limit}&offset=${offset}`,
+      ),
+    enabled: Boolean(appId) && Boolean(table),
+    placeholderData: keepPreviousData,
+  })
+}
+
 
 export interface UserDef {
   id: string

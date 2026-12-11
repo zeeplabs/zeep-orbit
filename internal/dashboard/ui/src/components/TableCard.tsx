@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/select";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import TablePoliciesTab from "@/components/TablePolicies";
+import TableRetentionTab from "@/components/TableRetentionTab";
 
 const COLUMN_TYPES = [
   "text",
@@ -408,6 +409,12 @@ export default function TableCard({
             >
               {t("tablePolicies.tab")}
             </TabsTrigger>
+            <TabsTrigger
+              value="retention"
+              className="rounded-[7px] px-3 py-1.5 text-[12.5px] font-semibold text-[var(--text-secondary)] data-[state=active]:bg-[var(--surface)] data-[state=active]:text-[var(--text-primary)] data-[state=active]:shadow-sm"
+            >
+              {t("tableRetention.tab")}
+            </TabsTrigger>
           </TabsList>
           <TabsContent value="schema" className="mt-0">
             <SchemaEditor
@@ -442,6 +449,9 @@ export default function TableCard({
           </TabsContent>
           <TabsContent value="policies" className="mt-0 px-4 pb-4">
             <TablePoliciesTab appId={appId} tableName={table.name} columns={table.columns} rls={table.rls} />
+          </TabsContent>
+          <TabsContent value="retention" className="mt-0 px-4 pb-4">
+            <TableRetentionTab appId={appId} tableName={table.name} columns={table.columns} />
           </TabsContent>
         </Tabs>
       )}
