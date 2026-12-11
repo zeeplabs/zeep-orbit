@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { TableDef, ColumnDef, IndexDef, ReferenceDef, useUpdateColumnEnumValues } from "../lib/api";
+import { TableDef, ColumnDef, IndexDef, IndexCondition, ReferenceDef, useUpdateColumnEnumValues } from "../lib/api";
 import { hasOwnerColumn } from "../lib/rls";
 import { cn } from "@/lib/utils";
 import { Icon } from "@/components/ui/icon";
@@ -116,6 +116,18 @@ const emptyIndex = (): IndexDef => ({
   columns: [],
   unique: false,
 });
+
+// Same allowlist the backend accepts for partial index conditions (and for
+// policy clauses): never free text for the operator or the logic.
+const INDEX_WHERE_OPERATORS = ["=", "!=", "IN", "NOT IN", ">", "<", ">=", "<=", "IS NULL", "IS NOT NULL"];
+const INDEX_WHERE_UNARY = new Set(["IS NULL", "IS NOT NULL"]);
+const INDEX_WHERE_LOGIC = ["AND", "OR"];
+
+function indexWhereIsValid(idx: IndexDef): boolean {
+  return (idx.where ?? []).every(
+    (w) => w.column.trim() !== "" && (INDEX_WHERE_UNARY.has(w.operator) || (w.value ?? "").trim() !== ""),
+  );
+}
 
 interface TableCardProps {
   appId: string;
@@ -248,6 +260,10 @@ export default function TableCard({
     }
     if (indexes.some((idx) => !idx.name.trim() || idx.columns.length === 0)) {
       setError(t("tableCard.indexInvalid"));
+      return;
+    }
+    if (!indexes.every(indexWhereIsValid)) {
+      setError(t("tableCard.indexWhereInvalid"));
       return;
     }
     setSaving(true);
@@ -929,6 +945,11 @@ function SchemaEditor({
                     <Icon name="delete" size={12} />
                   </button>
                 </div>
+                <IndexWhereEditor
+                  idx={idx}
+                  columnNames={columns.map((c) => c.name).filter((n) => n.trim())}
+                  onChange={(where) => updateIndex(ii, { where })}
+                />
               </div>
             ))}
           </div>
@@ -1189,5 +1210,125 @@ function EditEnumValuesAction({
         </div>
       </FormDrawer>
     </>
+  );
+}
+
+// IndexWhereEditor edits a partial index's optional condition: structured
+// clauses (column, operator, literal value) folded left to right by AND/OR,
+// the same shape the backend compiles into CREATE INDEX ... WHERE (issue #78).
+function IndexWhereEditor({
+  idx,
+  columnNames,
+  onChange,
+}: {
+  idx: IndexDef;
+  columnNames: string[];
+  onChange: (where: IndexCondition[]) => void;
+}) {
+  const { t } = useTranslation();
+  const where = idx.where ?? [];
+
+  const update = (wi: number, patch: Partial<IndexCondition>) =>
+    onChange(where.map((w, i) => (i === wi ? { ...w, ...patch } : w)));
+  const remove = (wi: number) => {
+    const next = where.filter((_, i) => i !== wi);
+    // The first clause never carries a logic connector.
+    if (next.length > 0) {
+      const { logic: _dropped, ...first } = next[0];
+      next[0] = first;
+    }
+    onChange(next);
+  };
+  const add = () =>
+    onChange([
+      ...where,
+      where.length === 0
+        ? { column: "", operator: "=", value: "" }
+        : { column: "", operator: "=", value: "", logic: "AND" },
+    ]);
+
+  const triggerClass =
+    "h-7 shrink-0 text-[12px] bg-[var(--surface)] border-[var(--border)] rounded-md px-2 brand-focus";
+
+  return (
+    <div className="basis-full flex flex-col gap-1.5">
+      {where.length > 0 && (
+        <p className="text-[11px] text-[var(--text-tertiary)]">
+          {t("tableCard.indexWhereLabel")} — {t("tableCard.indexWhereHint")}
+        </p>
+      )}
+      {where.map((w, wi) => (
+        <div key={wi} className="flex flex-wrap items-center gap-1.5">
+          {wi > 0 && (
+            <Select value={w.logic ?? "AND"} onValueChange={(val) => update(wi, { logic: val })}>
+              <SelectTrigger className={cn(triggerClass, "w-[64px]")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {INDEX_WHERE_LOGIC.map((l) => (
+                  <SelectItem key={l} value={l} className="text-[12px]">
+                    {l}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+          <Select value={w.column} onValueChange={(val) => update(wi, { column: val })}>
+            <SelectTrigger className={cn(triggerClass, "w-[130px]")}>
+              <SelectValue placeholder={t("tableCard.indexWhereColumnPlaceholder")} />
+            </SelectTrigger>
+            <SelectContent>
+              {columnNames.map((name) => (
+                <SelectItem key={name} value={name} className="text-[12px]">
+                  {name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          <Select
+            value={w.operator}
+            onValueChange={(val) =>
+              update(wi, { operator: val, ...(INDEX_WHERE_UNARY.has(val) ? { value: "" } : {}) })
+            }
+          >
+            <SelectTrigger className={cn(triggerClass, "w-[110px]")}>
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {INDEX_WHERE_OPERATORS.map((op) => (
+                <SelectItem key={op} value={op} className="text-[12px]">
+                  {op}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+          {!INDEX_WHERE_UNARY.has(w.operator) && (
+            <Input
+              value={w.value ?? ""}
+              onChange={(e) => update(wi, { value: e.target.value })}
+              placeholder={t("tableCard.indexWhereValuePlaceholder")}
+              className="h-7 w-[140px] px-2 py-1 text-[12px] bg-[var(--surface)] border-[var(--border)] rounded-md text-[var(--text-primary)] placeholder:text-[var(--text-tertiary)] brand-focus"
+            />
+          )}
+          <button
+            type="button"
+            title={t("tableCard.removeIndexWhere")}
+            aria-label={t("tableCard.removeIndexWhere")}
+            onClick={() => remove(wi)}
+            className="w-7 h-7 flex items-center justify-center rounded-md border border-[var(--border)] text-[var(--text-secondary)] bg-transparent cursor-pointer hover:bg-[var(--hover-surface)] transition-colors shrink-0"
+          >
+            <Icon name="close" size={12} />
+          </button>
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={add}
+        className="flex items-center gap-1 text-[12px] text-[var(--text-secondary)] hover:text-[var(--primary)] bg-transparent border-none cursor-pointer self-start transition-colors p-0"
+      >
+        <Icon name="add" size={11} />
+        {t("tableCard.addIndexWhere")}
+      </button>
+    </div>
   );
 }

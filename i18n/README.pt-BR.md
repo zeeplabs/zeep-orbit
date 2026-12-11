@@ -71,7 +71,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/meu-app/tarefas
 | Funcionalidade          | Descrição                                                |
 | ----------------------- | -------------------------------------------------------- |
 | **Schema → REST**       | Defina tabelas no dashboard → API CRUD instantânea       |
-| **Relacionamentos e Índices** | Foreign keys (`references` + `on_delete`) e índices no schema builder, validados e ordenados automaticamente |
+| **Relacionamentos e Índices** | Foreign keys (`references` + `on_delete`) e índices (inclusive índices únicos parciais, com condição) no schema builder, validados e ordenados automaticamente |
 | **Auth por Email**      | Registro e login com email/senha por app                 |
 | **Google OAuth**        | Login com Google — tanto no dashboard quanto por app     |
 | **Row-Level Security**  | Filtro automático por dono (`rls: owner`/`rls: enabled`), com opção de "exigir RLS por padrão" em tabelas novas; `rls: policy` remove o filtro automático de dono por completo, delegando visibilidade e permissão de escrita 100% às table policies nativas do Postgres — incluindo policies que dão a um role acesso a linhas de outros usuários |

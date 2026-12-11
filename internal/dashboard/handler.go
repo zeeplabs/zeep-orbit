@@ -195,6 +195,15 @@ func validateTableInput(t AppTableRow, endUserAuth bool, otherTables []AppTableR
 		return err
 	}
 
+	// A partial index's condition is compiled here, before any DDL, so a
+	// claim, an operator outside the allowlist or an unknown column is
+	// refused up front (issue #78).
+	for _, idx := range t.Indexes {
+		if _, err := provisioner.BuildIndexPredicate(idx.Where, t.Columns); err != nil {
+			return fmt.Errorf("table %s, index %s: %w", t.Name, idx.Name, err)
+		}
+	}
+
 	return nil
 }
 
@@ -1457,6 +1466,23 @@ func (h *Handler) UpdateAppTable(w http.ResponseWriter, r *http.Request) {
 		// pre-check.
 		if old.Type == "enum" && c.Type == "enum" && !sameStringSet(old.AllowedValues, c.AllowedValues) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "allowed-value changes on an existing enum column must go through the dedicated enum-values endpoint"})
+			return
+		}
+	}
+
+	// Same reasoning for an index that already exists: ensureIndexes uses
+	// CREATE INDEX IF NOT EXISTS, which never rebuilds it, so accepting a
+	// changed definition (columns, unique or the partial-index condition)
+	// would persist metadata while Postgres keeps enforcing the old index.
+	// There is no drop-index endpoint to point at, so the way to change one
+	// is a new index under a different name.
+	existingIdx := make(map[string]config.IndexConfig, len(existingTable.Indexes))
+	for _, ix := range existingTable.Indexes {
+		existingIdx[ix.Name] = ix
+	}
+	for _, ix := range body.Indexes {
+		if old, existed := existingIdx[ix.Name]; existed && !old.SameDefinition(ix) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": fmt.Sprintf("the definition of existing index %q cannot be changed (columns, unique and where are applied only when the index is created); add a new index with a different name instead", ix.Name)})
 			return
 		}
 	}

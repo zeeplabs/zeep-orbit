@@ -2,8 +2,12 @@ package provisioner_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/zeeplabs/zeep-orbit/internal/config"
 	"github.com/zeeplabs/zeep-orbit/internal/provisioner"
@@ -288,5 +292,67 @@ func TestDropTableRejectsWhenReferenced(t *testing.T) {
 	}
 	if !exists {
 		t.Error("customers table was dropped despite being referenced")
+	}
+}
+
+// TestEnsureIndexes_PartialUnique covers issue #78: a unique index with a
+// where condition only enforces uniqueness among the rows that match it.
+func TestEnsureIndexes_PartialUnique(t *testing.T) {
+	pool := testPool(t)
+	defer pool.Close()
+	ctx := context.Background()
+
+	schema := uniqueSchema("test_partial_idx")
+	t.Cleanup(func() { dropSchema(t, pool, schema) })
+
+	prov := provisioner.New(pool)
+	cfg := &config.Config{
+		Apps: []config.AppConfig{{
+			Name: schema,
+			Tables: []config.TableConfig{{
+				Name: "orders",
+				Columns: []config.ColumnConfig{
+					{Name: "email", Type: "text"},
+					{Name: "status", Type: "text"},
+				},
+				Indexes: []config.IndexConfig{{
+					Name:    "one_open_per_email",
+					Columns: []string{"email"},
+					Unique:  true,
+					Where:   []config.IndexCondition{{Column: "status", Operator: "=", Value: "open"}},
+				}},
+			}},
+		}},
+	}
+	if _, err := prov.Apply(ctx, cfg); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	var def string
+	if err := pool.QueryRow(ctx,
+		`SELECT indexdef FROM pg_indexes WHERE schemaname = $1 AND indexname = $2`,
+		schema, "one_open_per_email",
+	).Scan(&def); err != nil {
+		t.Fatalf("read indexdef: %v", err)
+	}
+	if !strings.Contains(def, "WHERE") {
+		t.Fatalf("expected a partial index, got %q", def)
+	}
+
+	insert := fmt.Sprintf(`INSERT INTO %q."orders" ("email", "status") VALUES ($1, $2)`, schema)
+	for _, status := range []string{"closed", "closed", "open"} {
+		if _, err := pool.Exec(ctx, insert, "a@example.com", status); err != nil {
+			t.Fatalf("insert %s row: %v", status, err)
+		}
+	}
+	_, err := pool.Exec(ctx, insert, "a@example.com", "open")
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "23505" {
+		t.Fatalf("second open row for the same email: expected unique_violation (23505), got %v", err)
+	}
+
+	// Re-apply stays idempotent.
+	if _, err := prov.Apply(ctx, cfg); err != nil {
+		t.Fatalf("second Apply: %v", err)
 	}
 }

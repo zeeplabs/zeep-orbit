@@ -30,10 +30,20 @@ export interface ColumnDef {
   allowed_values?: string[]
 }
 
+// One clause of a partial index's condition. Literal values only — the
+// backend refuses JWT claims here (issue #78).
+export interface IndexCondition {
+  column: string
+  operator: string
+  value?: string
+  logic?: string
+}
+
 export interface IndexDef {
   name: string
   columns: string[]
   unique?: boolean
+  where?: IndexCondition[]
 }
 
 export interface TableDef {
