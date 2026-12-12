@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Security
+
+- **AI builder: a project-level `.npmrc` written by the agent is no longer reachable.** npm reads the project's `.npmrc` and honors keys the executor cannot override through `npm_config_*` variables (a scoped registry `@scope:registry`, `script-shell`, `node-options`; confirmed with npm 11, where a scoped package was fetched from the `.npmrc` host despite `npm_config_registry`). `.npmrc` is now a protected name, like `.git` and `node_modules`: workspace file operations, git import/commit and overlays reject it at any depth.
+
 ## [1.14.0] — 2026-12-10
 
 ### Added
