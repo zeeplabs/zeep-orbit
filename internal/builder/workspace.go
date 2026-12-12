@@ -88,7 +88,7 @@ var (
 	// ErrPathOutside means the path is absolute, traverses above the session
 	// root, or resolves (through symlinks) outside of it.
 	ErrPathOutside = errors.New("path is outside the session")
-	// ErrPathForbidden means the path touches .git, node_modules, dist or .orbit.
+	// ErrPathForbidden means the path touches .git, node_modules, dist, .orbit or .npmrc.
 	ErrPathForbidden = errors.New("path is in a protected directory")
 	// ErrSymlink means a write targets a symlink.
 	ErrSymlink = errors.New("refusing to write through a symlink")

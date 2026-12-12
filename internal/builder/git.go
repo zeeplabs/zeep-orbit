@@ -947,8 +947,8 @@ func (g *GitRepo) Archive(ctx context.Context, root, sha string, w io.Writer) er
 // HEAD. On any failure the root is emptied again so Init can be retried.
 //
 // The tar is plain (not compressed). Symlinks, hardlinks, device files,
-// absolute or ".." paths and entries under .git, .orbit, node_modules or dist
-// are rejected with ErrUnsafeArchiveEntry; sizes are bounded by
+// absolute or ".." paths and entries named or under .git, .orbit, node_modules,
+// dist or .npmrc are rejected with ErrUnsafeArchiveEntry; sizes are bounded by
 // [GitConfig.Tar]. File modes are normalized to 0644 or 0755.
 func (g *GitRepo) Init(ctx context.Context, root string, tarStream io.Reader) (res CommitResult, err error) {
 	if tarStream == nil {

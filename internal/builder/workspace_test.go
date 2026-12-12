@@ -513,6 +513,7 @@ func TestListDirSkipsProtectedNames(t *testing.T) {
 	}
 	mustWriteFile(t, filepath.Join(root, "package.json"), "{}")
 	mustWriteFile(t, filepath.Join(root, "README.md"), "hi")
+	mustWriteFile(t, filepath.Join(root, ".npmrc"), "registry=https://example.invalid/")
 	if err := os.Symlink("package.json", filepath.Join(root, "link")); err != nil {
 		t.Log("symlink skipped")
 	}
