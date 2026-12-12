@@ -1062,7 +1062,7 @@ func (s *Server) resolveTemplate(name string) (string, error) {
 }
 
 // tarDirectory writes dir as a plain tar. It skips the protected names
-// (.git, node_modules, dist, .orbit) at any depth and everything that is not
+// (.git, node_modules, dist, .orbit, .npmrc) at any depth and everything that is not
 // a regular file or directory (symlinks, devices), and reads through os.Root
 // so nothing outside dir can be reached. Modes are normalized; owners and
 // timestamps are not carried over so the output is reproducible.

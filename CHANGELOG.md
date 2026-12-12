@@ -27,6 +27,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 - **AI builder: the network isolation banner no longer lingers after a builder restart.** A pod that has just started can run its first self-test before the platform attaches the network policy to its new IP, so the first result was `failed` and the next check came 5 minutes later. After a `failed` result the builder now re-checks after 15 s, doubling up to the normal interval, and goes back to the normal rhythm once a check passes. A real misconfiguration keeps failing and is reported as before.
 - **AI builder: the rebuilding message no longer overlaps the empty state, and a running turn is waited for.** "No preview yet" and its button showed through the translucent "Rebuilding the preview" message. When the assistant already had a turn running, the automatic rebuild request answered `409` and the panel showed an error although that turn's build brings the preview; the `409` now carries `reason` (`turn_active` or `nothing_to_rebuild`) and only the second is an error.
 
+### Security
+
+- **AI builder: a project-level `.npmrc` written by the agent is no longer reachable.** npm reads the project's `.npmrc` and honors keys the executor cannot override through `npm_config_*` variables (a scoped registry `@scope:registry`, `script-shell`, `node-options`; confirmed with npm 11, where a scoped package was fetched from the `.npmrc` host despite `npm_config_registry`). `.npmrc` is now a protected name, like `.git` and `node_modules`: workspace file operations, git import/commit and overlays reject it at any depth. A project template archive that contains a `.npmrc` is therefore refused when a session starts (`ErrUnsafeArchiveEntry`), the same way one with a `.git` entry is; none of the shipped templates has one, but a custom template that does must drop it.
+
 ## [1.14.0] — 2026-12-10
 
 ### Added
