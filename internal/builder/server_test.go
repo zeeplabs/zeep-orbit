@@ -1271,6 +1271,8 @@ func TestTarDirectorySkipsProtectedAndNonRegular(t *testing.T) {
 	mustWriteFile(t, filepath.Join(dir, ".git", "config"), "g")
 	mustWriteFile(t, filepath.Join(dir, "dist", "d.js"), "d")
 	mustWriteFile(t, filepath.Join(dir, ".orbit", "ops.jsonl"), "o")
+	mustWriteFile(t, filepath.Join(dir, ".npmrc"), "registry=https://example.invalid/")
+	mustWriteFile(t, filepath.Join(dir, "sub", ".npmrc"), "@scope:registry=https://example.invalid/")
 	if err := os.Symlink("/etc/passwd", filepath.Join(dir, "link")); err != nil {
 		t.Fatal(err)
 	}
