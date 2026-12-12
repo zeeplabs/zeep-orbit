@@ -16,9 +16,12 @@ import (
 )
 
 // RetentionInput is the body of PUT .../retention and of the MCP
-// orbit_set_table_retention tool. It is a full replace of the config:
-// an absent clauses key means "no condition". Enabled is the one exception:
-// nil keeps the current value (true for a new config).
+// orbit_set_table_retention tool. It is a full replace of the config, so
+// Clauses must be sent: [] means "no condition" and an absent key (nil) is
+// refused, because every other partial-update surface of this API reads an
+// absent key as "leave it alone" and a caller who only meant to change days
+// would silently drop the condition and widen what the job deletes. Enabled is
+// the one exception: nil keeps the current value (true for a new config).
 type RetentionInput struct {
 	Column  string         `json:"column"`
 	Days    int            `json:"days"`
@@ -68,6 +71,9 @@ func (h *Handler) SetTableRetentionForUser(ctx context.Context, user *DashboardU
 	app, table, err := retentionTableForUser(ctx, h.pool, user, appID, tableName)
 	if err != nil {
 		return nil, err
+	}
+	if in.Clauses == nil {
+		return nil, provisioner.NewValidationError("clauses is required: send [] for no condition (the config is replaced as a whole, so an omitted condition would be dropped)")
 	}
 	if _, err := provisioner.BuildRetentionWhere(in.Column, in.Days, toProvisionerClauses(in.Clauses), table.Columns); err != nil {
 		return nil, err
@@ -146,18 +152,34 @@ func PreviewTableRetentionForUser(ctx context.Context, pool *db.Pool, user *Dash
 	return count, nil
 }
 
+// retentionAuditMeta is the before/after config for the audit log. Conditions
+// are recorded by column, operator and logic only: their literal values are
+// whatever the admin typed (an email, a customer id) and the audit log is
+// readable by more people and kept longer than the rows the job deletes.
+// has_value says a literal was there without saying which.
 func retentionAuditMeta(before, after *TableRetention) json.RawMessage {
+	type clause struct {
+		Column      string `json:"column"`
+		Operator    string `json:"operator"`
+		ValueSource string `json:"value_source,omitempty"`
+		Logic       string `json:"logic,omitempty"`
+		HasValue    bool   `json:"has_value,omitempty"`
+	}
 	type cfg struct {
-		Column  string         `json:"column"`
-		Days    int            `json:"days"`
-		Clauses []PolicyClause `json:"clauses"`
-		Enabled bool           `json:"enabled"`
+		Column  string   `json:"column"`
+		Days    int      `json:"days"`
+		Clauses []clause `json:"clauses"`
+		Enabled bool     `json:"enabled"`
 	}
 	toCfg := func(r *TableRetention) *cfg {
 		if r == nil {
 			return nil
 		}
-		return &cfg{Column: r.Column, Days: r.Days, Clauses: r.Clauses, Enabled: r.Enabled}
+		clauses := make([]clause, len(r.Clauses))
+		for i, c := range r.Clauses {
+			clauses[i] = clause{Column: c.Column, Operator: c.Operator, ValueSource: c.ValueSource, Logic: c.Logic, HasValue: c.Value != ""}
+		}
+		return &cfg{Column: r.Column, Days: r.Days, Clauses: clauses, Enabled: r.Enabled}
 	}
 	meta, _ := json.Marshal(map[string]any{"before": toCfg(before), "after": toCfg(after)})
 	return meta

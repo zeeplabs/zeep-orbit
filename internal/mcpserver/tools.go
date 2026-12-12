@@ -181,6 +181,7 @@ func mapWriteError(err error) error {
 	var fkErr *provisioner.ForeignKeyViolationError
 	var policyValErr *provisioner.ValidationError
 	var enumInUseErr *provisioner.EnumValueInUseError
+	var idxConflictErr *provisioner.IndexConflictError
 	switch {
 	case err == nil:
 		return nil
@@ -237,6 +238,8 @@ func mapWriteError(err error) error {
 		return enumInUseErr
 	case errors.As(err, &policyValErr):
 		return policyValErr
+	case errors.As(err, &idxConflictErr):
+		return idxConflictErr
 	default:
 		return internalErr(err)
 	}
