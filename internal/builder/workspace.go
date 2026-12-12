@@ -23,8 +23,8 @@ import (
 //
 //   - paths are relative, clean, and never leave the (symlink-resolved)
 //     session root, even through symlinks planted inside it;
-//   - .git, node_modules, dist and .orbit are unreachable for every operation
-//     (the agent sees build output through build tools, not raw files);
+//   - .git, node_modules, dist, .orbit and .npmrc are unreachable for every
+//     operation (the agent sees build output through build tools, not raw files);
 //   - content is UTF-8 text without NUL bytes, bounded per file and per session;
 //   - errors returned to the caller carry only the relative path, never a host
 //     path, so they are safe to hand back to the model.
@@ -38,7 +38,13 @@ import (
 // concurrently with an operation.
 
 // Names that are never reachable through workspace operations, at any depth.
-var protectedNames = []string{".git", "node_modules", "dist", orbitDirName}
+//
+// .npmrc is protected because npm reads the project-level file and honors keys
+// the executor cannot override through npm_config_* variables: a scoped
+// registry (@scope:registry=...), script-shell and node-options. An agent-written
+// .npmrc could therefore redirect a scoped package to another host (verified with
+// npm 11) even though npm_config_registry is set. See childEnv in exec.go.
+var protectedNames = []string{".git", "node_modules", "dist", orbitDirName, ".npmrc"}
 
 const (
 	// orbitDirName holds builder-private state (idempotency log, temp files).
@@ -82,7 +88,7 @@ var (
 	// ErrPathOutside means the path is absolute, traverses above the session
 	// root, or resolves (through symlinks) outside of it.
 	ErrPathOutside = errors.New("path is outside the session")
-	// ErrPathForbidden means the path touches .git, node_modules, dist or .orbit.
+	// ErrPathForbidden means the path touches .git, node_modules, dist, .orbit or .npmrc.
 	ErrPathForbidden = errors.New("path is in a protected directory")
 	// ErrSymlink means a write targets a symlink.
 	ErrSymlink = errors.New("refusing to write through a symlink")
@@ -291,7 +297,7 @@ func SessionRoot(workDir, sessionID string) (string, error) {
 }
 
 // IsProtectedName reports whether a single path segment is one of the names
-// workspace operations never touch (.git, node_modules, dist, .orbit). The
+// workspace operations never touch (.git, node_modules, dist, .orbit, .npmrc). The
 // match is case-insensitive so it also holds on case-insensitive filesystems.
 func IsProtectedName(name string) bool {
 	for _, p := range protectedNames {

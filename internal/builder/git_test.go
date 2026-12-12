@@ -634,6 +634,9 @@ func TestGitInitRejectsUnsafeTarEntries(t *testing.T) {
 		{".orbit", tarEntry{name: ".orbit/ops.jsonl", body: "{}"}},
 		{"node_modules", tarEntry{name: "node_modules/x/index.js", body: "x"}},
 		{"dist", tarEntry{name: "dist/index.js", body: "x"}},
+		{".npmrc", tarEntry{name: ".npmrc", body: "@scope:registry=https://example.invalid/"}},
+		{".npmrc nested", tarEntry{name: "sub/.npmrc", body: "x"}},
+		{".NPMRC case", tarEntry{name: ".NPMRC", body: "x"}},
 		{".git dir entry", tarEntry{name: ".git/", typeflag: tar.TypeDir}},
 		{"too deep", tarEntry{name: long, body: "x"}},
 	}

@@ -97,6 +97,9 @@ func TestPathRejections(t *testing.T) {
 		{"node_modules", "node_modules/x/index.js", ErrPathForbidden},
 		{"dist", "dist/index.html", ErrPathForbidden},
 		{"orbit", ".orbit/ops.jsonl", ErrPathForbidden},
+		{"npmrc", ".npmrc", ErrPathForbidden},
+		{"npmrc nested", "src/.npmrc", ErrPathForbidden},
+		{"npmrc case", ".NPMRC", ErrPathForbidden},
 		{"cleaned into protected", "src/../.git/config", ErrPathForbidden},
 	}
 	for _, tc := range cases {
@@ -510,6 +513,7 @@ func TestListDirSkipsProtectedNames(t *testing.T) {
 	}
 	mustWriteFile(t, filepath.Join(root, "package.json"), "{}")
 	mustWriteFile(t, filepath.Join(root, "README.md"), "hi")
+	mustWriteFile(t, filepath.Join(root, ".npmrc"), "registry=https://example.invalid/")
 	if err := os.Symlink("package.json", filepath.Join(root, "link")); err != nil {
 		t.Log("symlink skipped")
 	}
@@ -802,12 +806,12 @@ func TestWorkspaceRegistry(t *testing.T) {
 }
 
 func TestIsProtectedName(t *testing.T) {
-	for _, n := range []string{".git", "node_modules", "dist", ".orbit", ".GIT", "Dist"} {
+	for _, n := range []string{".git", "node_modules", "dist", ".orbit", ".npmrc", ".GIT", "Dist"} {
 		if !IsProtectedName(n) {
 			t.Errorf("%q should be protected", n)
 		}
 	}
-	for _, n := range []string{".gitignore", "distro", "src", "node_modules2", ""} {
+	for _, n := range []string{".gitignore", ".npmrcx", "npmrc", "distro", "src", "node_modules2", ""} {
 		if IsProtectedName(n) {
 			t.Errorf("%q should not be protected", n)
 		}
