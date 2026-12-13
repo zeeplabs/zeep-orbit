@@ -9,6 +9,8 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.15.0] — 2026-12-12
+
 ### Added
 
 - **Partial unique indexes: an index can take an optional condition.** `orbit_add_table_index` and the dashboard's index form accept `where`, in the same structured clause format as row policies (column, operator from the same allowlist, literal value, `AND`/`OR`), and create `CREATE UNIQUE INDEX ... WHERE (...)`. Example: at most one `open` order per email, any number of `closed` ones. A violation answers `409` like any unique index. A condition with a JWT claim, an operator outside the allowlist or an unknown column is refused before any DDL. The condition can use the system columns `id`, `owner_id`, `created_at`, `updated_at` and `deleted_at`, so "unique among rows where `deleted_at IS NULL`" can be expressed. Indexes without a condition are unchanged. (#78) Changing the definition (columns, unique or where) of an index that already exists is refused with `400`, because the index is only built when it is created; add a new index under a different name instead.
