@@ -48,3 +48,39 @@ func TestReferenceConfig_Equal_ExactlyOneNil(t *testing.T) {
 		t.Fatalf("expected nil vs non-nil to not be equal")
 	}
 }
+
+func TestIndexConfigSameDefinition(t *testing.T) {
+	base := IndexConfig{
+		Name: "one_open_per_email", Columns: []string{"email"}, Unique: true,
+		Where: []IndexCondition{{Column: "status", Operator: "=", Value: "open"}},
+	}
+	literal := base
+	literal.Where = []IndexCondition{{Column: "status", Operator: "=", Value: "open", ValueSource: "literal"}}
+	renamed := base
+	renamed.Name = "other"
+
+	cases := []struct {
+		name  string
+		other IndexConfig
+		want  bool
+	}{
+		{"identical", base, true},
+		{"empty value_source equals literal", literal, true},
+		{"name is not part of the definition", renamed, true},
+		{"different where value", IndexConfig{Columns: []string{"email"}, Unique: true, Where: []IndexCondition{{Column: "status", Operator: "=", Value: "closed"}}}, false},
+		{"where removed", IndexConfig{Columns: []string{"email"}, Unique: true}, false},
+		{"unique changed", IndexConfig{Columns: []string{"email"}, Where: base.Where}, false},
+		{"column order changed", IndexConfig{Columns: []string{"b", "a"}, Unique: true}, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			a := base
+			if c.name == "column order changed" {
+				a = IndexConfig{Columns: []string{"a", "b"}, Unique: true}
+			}
+			if got := a.SameDefinition(c.other); got != c.want {
+				t.Fatalf("SameDefinition = %v, want %v", got, c.want)
+			}
+		})
+	}
+}

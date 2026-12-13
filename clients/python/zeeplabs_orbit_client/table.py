@@ -32,7 +32,7 @@ class TableClient:
         if qs:
             path = f"{self._table}/?{qs}"
         data = self._client._request("GET", path)
-        return ListResponse(**data)
+        return ListResponse.from_dict(data)
 
     def find_by_id(self, id: str) -> dict[str, Any]:
         return self._client._request("GET", f"{self._table}/{id}")

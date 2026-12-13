@@ -203,6 +203,13 @@ func cmdServe() *cobra.Command {
 				srv.SetReadyPool(readyPool)
 			}
 
+			// Per-table row retention (table-row-retention spec): every 15 min,
+			// one replica at a time deletes expired rows from tables with an
+			// enabled retention config. Stops with the HTTP server.
+			retentionRunner := dashboard.NewRetentionRunner(pool, slog.Default())
+			retentionRunner.Start(context.Background())
+			srv.OnShutdown(retentionRunner.Stop)
+
 			if builderRT != nil {
 				fmt.Println("AI frontend builder enabled (turn worker running)")
 				builderRT.Start(context.Background())

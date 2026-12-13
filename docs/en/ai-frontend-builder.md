@@ -408,11 +408,13 @@ Orbit does not create network isolation, so the builder checks it. From inside i
 
 A check sends only a TCP handshake (3 second timeout) and closes the connection at once: no byte is written, no credential is used. Hosts and ports never appear in logs or in the API, only the canary ids above.
 
+**A canary name must resolve from the builder.** If a canary's name does not resolve, the builder cannot tell a wrong name from isolation (on a Docker internal network the resolver gives the same answer to both), so that canary is not tested: it can never fail, and it does not count towards `verified`. The builder logs a warning with the canary id when that happens. Point `BUILDER_CANARY_ORBIT_ADDR` at a name the platform's resolver answers (on Kubernetes, the Orbit Service name the chart sets); on Compose the `orbit` name does not resolve by design, so no `orbit` canary is set there and the `public` canary does the work.
+
 | State | Meaning |
 |-------|---------|
-| `verified` | No canary was reachable, the positive control worked, and at least one canary got a definitive negative (refused, unreachable, filtered, or a name that does not resolve). |
+| `verified` | No canary was reachable, the positive control worked, and at least one canary got a definitive negative (refused, unreachable, or filtered after its name resolved). A canary whose name does not resolve was not tested and does not count. |
 | `failed` | At least one canary was reachable: the builder is **not** isolated from it. Reason `reachable`. |
-| `unverified` | The check cannot prove isolation. Reasons (in the builder's health answer and logs; Orbit itself only reads the state, and treats a builder that reports nothing, such as an older version, as `unverified`): `not_run` (no check finished yet), `no_canary`, `no_control` (no registry configured), `control_failed` (the proxy is unreachable: everything is blocked, or the proxy is down), `inconclusive` (only local errors), `stale` (the last result is older than two intervals). |
+| `unverified` | The check cannot prove isolation. Reasons (in the builder's health answer and logs; Orbit itself only reads the state, and treats a builder that reports nothing, such as an older version, as `unverified`): `not_run` (no check finished yet), `no_canary`, `no_control` (no registry configured), `control_failed` (the proxy is unreachable: everything is blocked, or the proxy is down), `inconclusive` (no canary got a definitive negative: only local errors, or names that do not resolve), `stale` (the last result is older than two intervals). |
 
 **Where to see it.** `GET /dashboard/api/builder/status` returns `available` and `reason` to every signed-in user, and `network_isolation` (`verified`, `unverified` or `failed`) only to a superadmin, who also sees a banner on the builder page when it is not `verified`. The state is read from the builder's health answer on every request; Orbit keeps no copy, so every replica agrees.
 
@@ -583,7 +585,7 @@ Builder daemon (`zeep-builder`):
 | `BUILDER_CANARY_PUBLIC_ADDR` | `1.1.1.1:443` | Public `host:port` the self-test expects to be unreachable. `off` or empty disables it. |
 | `BUILDER_CANARY_ORBIT_ADDR` | none | Orbit `host:port` as seen from the builder, expected to be unreachable. The chart and the Kustomize base set it. |
 | `BUILDER_CANARY_EXTRA_ADDRS` | none | Comma-separated extra `host:port` expected to be unreachable (at most 8). |
-| `BUILDER_NETWORK_CHECK_INTERVAL` | `5m` | Period between self-tests; at least `30s`. |
+| `BUILDER_NETWORK_CHECK_INTERVAL` | `5m` | Period between self-tests; at least `30s`. After a `failed` result the builder re-checks sooner (15 s, doubling up to this period), because a pod that has just started can run its first check before the platform attaches the network policy to its new IP; a real misconfiguration keeps failing. |
 | `BUILDER_OFFLINE_STEPS` | `off` | `off`, `auto` or `on`: run `typecheck`, `lint` and `build` without TCP connect or bind (Landlock). See [Offline code steps](#offline-steps). |
 
 Registry proxy (`zeep-registry-proxy`):

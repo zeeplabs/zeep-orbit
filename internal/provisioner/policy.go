@@ -99,6 +99,10 @@ type ValidationError struct{ msg string }
 
 func (e *ValidationError) Error() string { return e.msg }
 
+// NewValidationError builds a *ValidationError for callers outside the package
+// that reject a request with a message that is safe to show to the caller.
+func NewValidationError(msg string) *ValidationError { return &ValidationError{msg: msg} }
+
 // BuildPolicySQL validates def against tableColumns and translates it into a
 // complete `CREATE POLICY ... TO zeep_app_enduser` statement, with `USING
 // (...)` and/or `WITH CHECK (...)` clauses selected per def.Action to match

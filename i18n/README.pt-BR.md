@@ -71,7 +71,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/meu-app/tarefas
 | Funcionalidade          | Descrição                                                |
 | ----------------------- | -------------------------------------------------------- |
 | **Schema → REST**       | Defina tabelas no dashboard → API CRUD instantânea       |
-| **Relacionamentos e Índices** | Foreign keys (`references` + `on_delete`) e índices no schema builder, validados e ordenados automaticamente |
+| **Relacionamentos e Índices** | Foreign keys (`references` + `on_delete`) e índices (inclusive índices únicos parciais, com condição) no schema builder, validados e ordenados automaticamente |
 | **Auth por Email**      | Registro e login com email/senha por app                 |
 | **Google OAuth**        | Login com Google — tanto no dashboard quanto por app     |
 | **Row-Level Security**  | Filtro automático por dono (`rls: owner`/`rls: enabled`), com opção de "exigir RLS por padrão" em tabelas novas; `rls: policy` remove o filtro automático de dono por completo, delegando visibilidade e permissão de escrita 100% às table policies nativas do Postgres — incluindo policies que dão a um role acesso a linhas de outros usuários |
@@ -81,6 +81,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/meu-app/tarefas
 | **Health por App**      | `GET /{app}/health` para monitoramento e readiness       |
 | **Soft Delete**         | Exclusão lógica configurável (toggle nas configurações)  |
 | **Retenção e Purge**    | Job em background remove definitivamente registros soft-deleted fora da janela de retenção (desligado por padrão, auditado) |
+| **Retenção de linhas por tabela** | Por tabela, apaga linhas cuja coluna de data (ex.: `created_at`) passou de N dias, com condição literal opcional — job no servidor, em lotes e seguro com várias réplicas, com log de execução que nunca guarda dado das linhas (dashboard + MCP) |
 | **Timeout de Query**    | `statement_timeout` global nas queries de dados dos apps (padrão 30s, `0` desliga) |
 | **Rate Limiting**       | Limite por app, por IP com janela deslizante (RPM)       |
 | **Armazenamento S3**    | Storage S3-compatível por app (DO Spaces, AWS, MinIO)    |
@@ -493,7 +494,7 @@ O Zeep Orbit vem com um servidor [Model Context Protocol](https://modelcontextpr
 - **Autenticação:** dois métodos, ambos resolvidos contra o mesmo store de Personal Access Token:
   - **Personal Access Token (PAT)** — gere um em **Dashboard → MCP**, depois envie como bearer token. É o que Claude Code, Codex, Cursor e OpenCode usam.
   - **OAuth 2.1 + PKCE** — registro dinâmico de client, fluxo authorization code, rotação de refresh token, discovery em `/.well-known/oauth-authorization-server`. É o que o Claude Desktop usa no fluxo interativo de conexão.
-- **Tools expostas:** 26 tools cobrindo gerenciamento de apps/tabelas/colunas, chaves estrangeiras, colunas enum, políticas de linha (templates e cláusulas avançadas), modo RLS, webhooks, membros, tokens e inspeção somente-leitura — ex.: `orbit_create_app`, `orbit_create_table`, `orbit_add_table_column`, `orbit_create_policy_from_template`, `orbit_set_table_rls_mode`, `orbit_create_webhook`. Mesmo caminho de validação, provisionamento e auditoria da REST API e do dashboard, sem atalhos — lista completa e schemas via descoberta de tools do MCP (`tools/list`).
+- **Tools expostas:** 28 tools cobrindo gerenciamento de apps/tabelas/colunas, chaves estrangeiras, colunas enum, políticas de linha (templates e cláusulas avançadas), modo RLS, retenção de linhas, webhooks, membros, tokens e inspeção somente-leitura — ex.: `orbit_create_app`, `orbit_create_table`, `orbit_add_table_column`, `orbit_create_policy_from_template`, `orbit_set_table_rls_mode`, `orbit_create_webhook`. Mesmo caminho de validação, provisionamento e auditoria da REST API e do dashboard, sem atalhos — lista completa e schemas via descoberta de tools do MCP (`tools/list`).
 
 ### Configuração do cliente
 

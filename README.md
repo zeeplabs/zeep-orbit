@@ -73,7 +73,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/myapp/tasks
 | Feature                | Description                                              |
 | ---------------------- | -------------------------------------------------------- |
 | **Schema → REST**      | Define tables in the dashboard → instant CRUD API        |
-| **Relationships & Indexes** | Foreign keys (`references` + `on_delete`) and indexes in the schema builder, validated and ordered automatically |
+| **Relationships & Indexes** | Foreign keys (`references` + `on_delete`) and indexes (including partial unique indexes with a condition) in the schema builder, validated and ordered automatically |
 | **Auth by Email**      | Built-in email/password register & login per app         |
 | **Google OAuth**       | Sign in with Google — both dashboard and per-app         |
 | **Row-Level Security** | Auto-filter data by owner (`rls: owner`/`rls: enabled`), with an optional "require RLS by default" for new tables; `rls: policy` opts a table out of the automatic owner filter entirely, delegating visibility and write permission 100% to native Postgres table policies — including policies that grant a role access to other users' rows |
@@ -83,6 +83,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/myapp/tasks
 | **Per-App Health**     | `GET /{app}/health` for monitoring and readiness probes  |
 | **Soft Delete**        | Configurable soft delete toggle (dashboard settings)     |
 | **Retention & Purge**  | Background job hard-deletes soft-deleted rows past the retention window (off by default, audit-logged) |
+| **Per-Table Row Retention** | Per table, delete rows whose timestamp column (e.g. `created_at`) is older than N days, with an optional literal condition — server-side job, batched and replica-safe, with a run log that never stores row data (dashboard + MCP) |
 | **Query Timeout**      | Global `statement_timeout` on app data-plane queries (default 30s, `0` disables) |
 | **Rate Limiting**      | Per-app, per-IP sliding window (configurable RPM)        |
 | **File Storage**       | Per-app S3-compatible storage (DO Spaces, AWS, MinIO)    |
@@ -352,7 +353,7 @@ Auto-generated columns: `id` (UUID), `created_at`, `updated_at`, `deleted_at` (n
 
 ### Relationships & indexes
 
-A table can declare foreign keys (`references`: target table/column + `on_delete`) and indexes. The schema is validated before any DDL runs (unknown table/column, invalid `on_delete`, duplicate index names, circular FK dependencies), and tables are created in dependency order. Index provisioning is idempotent — nothing is dropped implicitly — and dropping a table still referenced by another table's foreign key is refused with a clear error.
+A table can declare foreign keys (`references`: target table/column + `on_delete`) and indexes. An index can take an optional `where` condition, in the same structured clause format as row policies (column, operator, literal value, `AND`/`OR`), which makes it a partial index: a unique index with `where status = 'open'` allows at most one open row per key and any number of closed ones. JWT claims are not accepted there. The schema is validated before any DDL runs (unknown table/column, invalid `on_delete`, duplicate index names, circular FK dependencies), and tables are created in dependency order. Index provisioning is idempotent — nothing is dropped implicitly — and dropping a table still referenced by another table's foreign key is refused with a clear error.
 
 ### App Tokens
 
@@ -495,7 +496,7 @@ Zeep Orbit ships a [Model Context Protocol](https://modelcontextprotocol.io) ser
 - **Auth:** two methods, both resolved against the same Personal Access Token store:
   - **Personal Access Token (PAT)** — generate one in **Dashboard → MCP**, then send it as a bearer token. This is what Claude Code, Codex, Cursor, and OpenCode use.
   - **OAuth 2.1 + PKCE** — dynamic client registration, authorization code flow, refresh token rotation, discovery at `/.well-known/oauth-authorization-server`. This is what Claude Desktop uses for its interactive connect flow.
-- **Tools exposed:** 26 tools covering app/table/column management, foreign keys, enum columns, row policies (templates and advanced clauses), RLS mode, webhooks, members, tokens, and read-only inspection — e.g. `orbit_create_app`, `orbit_create_table`, `orbit_add_table_column`, `orbit_create_policy_from_template`, `orbit_set_table_rls_mode`, `orbit_create_webhook`. Same validation, provisioning, and audit path as the REST API and dashboard, no shortcuts — full list and schemas via MCP tool discovery (`tools/list`).
+- **Tools exposed:** 28 tools covering app/table/column management, foreign keys, enum columns, row policies (templates and advanced clauses), RLS mode, row retention, webhooks, members, tokens, and read-only inspection — e.g. `orbit_create_app`, `orbit_create_table`, `orbit_add_table_column`, `orbit_create_policy_from_template`, `orbit_set_table_rls_mode`, `orbit_create_webhook`. Same validation, provisioning, and audit path as the REST API and dashboard, no shortcuts — full list and schemas via MCP tool discovery (`tools/list`).
 
 ### Client configuration
 

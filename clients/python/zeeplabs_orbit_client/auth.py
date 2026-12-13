@@ -18,7 +18,7 @@ class AuthClient:
             body={"email": email, "password": password},
             authenticated=False,
         )
-        return AuthResponse(**data)
+        return AuthResponse.from_dict(data)
 
     def register(self, email: str, password: str, name: Optional[str] = None) -> AuthResponse:
         body: dict[str, Any] = {"email": email, "password": password}
@@ -29,15 +29,15 @@ class AuthClient:
             body=body,
             authenticated=False,
         )
-        return AuthResponse(**data)
+        return AuthResponse.from_dict(data)
 
     def me(self) -> AuthUser:
         data = self._client._request("GET", self._path("me"))
-        return AuthUser(**data)
+        return AuthUser.from_dict(data)
 
     def update_me(self, data: dict[str, Any]) -> AuthUser:
         resp = self._client._request("PUT", self._path("me"), body=data)
-        return AuthUser(**resp)
+        return AuthUser.from_dict(resp)
 
     def logout(self) -> None:
         self._client._request("POST", self._path("logout"))

@@ -16,12 +16,13 @@ rows = orbit.table("invoices").find_many(limit=10)
 invoice = orbit.table("invoices").create({"amount": 150.0, "status": "pending"})
 orbit.table("invoices").delete(invoice["id"])
 
-# Auth
+# Auth (login returns token and refresh_token; register returns only token)
 resp = orbit.auth.login("user@example.com", "password")
+print(resp.token, resp.refresh_token)
 
 # Files
 file = orbit.files.upload("photo.jpg", data, "image/jpeg")
-url = orbit.files.signed_url(file["id"], ttl=3600)
+url = orbit.files.signed_url(file.id, ttl=3600)
 ```
 
 Zero external dependencies — uses only Python standard library.

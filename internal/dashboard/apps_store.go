@@ -777,6 +777,9 @@ func DeleteAppTable(ctx context.Context, pool db.Querier, appID, tableID string)
 	if err := deleteTablePoliciesForTable(ctx, pool, appID, name); err != nil {
 		return "", err
 	}
+	if err := deleteTableRetentionForTable(ctx, pool, appID, name); err != nil {
+		return "", err
+	}
 	return name, nil
 }
 

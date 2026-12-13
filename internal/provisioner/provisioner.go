@@ -124,7 +124,7 @@ func (p *Provisioner) applyApp(ctx context.Context, app config.AppConfig, schema
 			report.TablesCreated = append(report.TablesCreated, fmt.Sprintf("%s.%s", schemaName, table.Name))
 		}
 
-		indexesCreated, err := p.ensureIndexes(ctx, schemaName, table.Name, table.Indexes)
+		indexesCreated, err := p.ensureIndexes(ctx, schemaName, table)
 		if err != nil {
 			return fmt.Errorf("provisioner: app %q table %q indexes: %w", app.Name, table.Name, err)
 		}

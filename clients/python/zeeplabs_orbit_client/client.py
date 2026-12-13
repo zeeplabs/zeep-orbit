@@ -36,12 +36,16 @@ class OrbitClient:
         body: Optional[dict] = None,
         headers: Optional[dict[str, str]] = None,
         authenticated: bool = True,
+        raw_body: Optional[bytes] = None,
     ) -> Any:
         url = self._url(path)
         hdrs = headers or {}
         if authenticated:
             hdrs.setdefault("Authorization", f"Bearer {self._config.jwt}")
-        if body is not None:
+        if raw_body is not None:
+            # Caller sets Content-Type (multipart upload).
+            data = raw_body
+        elif body is not None:
             hdrs.setdefault("Content-Type", "application/json")
             data = json.dumps(body).encode()
         else:

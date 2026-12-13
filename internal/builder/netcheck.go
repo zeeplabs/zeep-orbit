@@ -27,6 +27,7 @@ import (
 	"log/slog"
 	"net"
 	"net/url"
+	"slices"
 	"sort"
 	"strconv"
 	"sync"
@@ -75,6 +76,14 @@ const (
 	DefaultNetCheckInterval = 5 * time.Minute
 	// MinNetCheckInterval is the smallest accepted period.
 	MinNetCheckInterval = 30 * time.Second
+	// netCheckRetryBase is the first re-check after a failed result. A pod that
+	// has just started can run its first check before the platform has attached
+	// its network policy to the new pod IP, so a failure at start is often a
+	// race and not a misconfiguration; waiting a whole interval for the next
+	// check leaves the banner up for minutes. It doubles on each further
+	// failure, up to the interval. A real misconfiguration keeps failing and is
+	// reported the same way.
+	netCheckRetryBase = 15 * time.Second
 	// netCheckTimeout bounds one connect attempt (a constant, not a setting).
 	netCheckTimeout = 3 * time.Second
 	// maxExtraCanaries bounds the operator-supplied list.
@@ -87,19 +96,26 @@ type canaryOutcome int
 const (
 	outcomeReachable    canaryOutcome = iota // the TCP handshake completed
 	outcomeBlocked                           // refused, unreachable, filtered (timeout) or denied
-	outcomeUnresolvable                      // the name did not resolve
+	outcomeUnresolvable                      // the name did not resolve: not tested
 	outcomeError                             // a local error says nothing about the network
 )
 
+// definitiveNegative reports whether the attempt proved that the destination
+// is blocked. Only a connect that resolved and was then refused, unreachable,
+// filtered or denied does. A name that did not resolve proves nothing: from
+// inside the container a wrong canary name gives the same answer as isolation
+// (Docker's internal-network resolver answers SERVFAIL for both), so counting
+// it would let a canary with a typo never fail (issue #156). It is not a
+// failure either: on an internal-only network it is the expected answer.
 func (o canaryOutcome) definitiveNegative() bool {
-	return o == outcomeBlocked || o == outcomeUnresolvable
+	return o == outcomeBlocked
 }
 
 // classifyDialError maps the error of a failed connect to an outcome. A DNS
-// error is "unresolvable" (the name was not even found: on an internal-only
-// network this is the expected answer); a refusal, an unreachable route, a
-// permission error or a timeout after the name resolved is "blocked"; anything
-// else (fd exhaustion, shutdown cancellation...) is a local error.
+// error is "unresolvable" (the canary was not tested, see definitiveNegative);
+// a refusal, an unreachable route, a permission error or a timeout after the
+// name resolved is "blocked"; anything else (fd exhaustion, shutdown
+// cancellation...) is a local error.
 func classifyDialError(err error) canaryOutcome {
 	if err == nil {
 		return outcomeReachable
@@ -172,13 +188,19 @@ type NetChecker struct {
 	canaries []canary
 	control  string
 	interval time.Duration
-	dial     DialFunc
-	now      func() time.Time
-	log      *slog.Logger
+	// retryBase is the first re-check delay after a failure (netCheckRetryBase;
+	// tests shorten it).
+	retryBase time.Duration
+	dial      DialFunc
+	now       func() time.Time
+	log       *slog.Logger
 
 	mu   sync.Mutex
 	last NetStatus
 	have bool
+	// unresolved holds the ids of the canaries that did not resolve at the
+	// last check, to warn only when that set changes.
+	unresolved []string
 }
 
 // ValidateAddr checks that addr is "host:port" with a numeric port in 1-65535
@@ -199,11 +221,12 @@ func ValidateAddr(addr string) error {
 // address (they may name internal hosts).
 func NewNetChecker(cfg NetCheckConfig) (*NetChecker, error) {
 	c := &NetChecker{
-		control:  cfg.ControlAddr,
-		interval: cfg.Interval,
-		dial:     cfg.Dial,
-		now:      cfg.Now,
-		log:      cfg.Logger,
+		control:   cfg.ControlAddr,
+		interval:  cfg.Interval,
+		retryBase: netCheckRetryBase,
+		dial:      cfg.Dial,
+		now:       cfg.Now,
+		log:       cfg.Logger,
 	}
 	if c.interval == 0 {
 		c.interval = DefaultNetCheckInterval
@@ -314,9 +337,17 @@ func (c *NetChecker) Check(ctx context.Context) NetStatus {
 	}
 	wg.Wait()
 
+	var unresolved []string
+	for i, r := range results {
+		if r == outcomeUnresolvable {
+			unresolved = append(unresolved, c.canaries[i].id)
+		}
+	}
+	sort.Strings(unresolved)
+
 	st := c.evaluate(results, controlOutcome)
 	st.CheckedAt = c.now()
-	c.store(st)
+	c.store(st, unresolved)
 	return st
 }
 
@@ -353,12 +384,19 @@ func (c *NetChecker) evaluate(results []canaryOutcome, control canaryOutcome) Ne
 	}
 }
 
-// store keeps st and logs transitions (info) and failures (warn), by id only.
-func (c *NetChecker) store(st NetStatus) {
+// store keeps st and logs transitions (info), failures (warn) and a change in
+// the set of canaries that did not resolve (warn), by id only.
+func (c *NetChecker) store(st NetStatus, unresolved []string) {
 	c.mu.Lock()
 	prev, had := c.last, c.have
-	c.last, c.have = st, true
+	prevUnresolved := c.unresolved
+	c.last, c.have, c.unresolved = st, true, unresolved
 	c.mu.Unlock()
+
+	if len(unresolved) > 0 && !slices.Equal(unresolved, prevUnresolved) {
+		c.log.Warn("network isolation canary did not resolve and was not tested; if its name is wrong it can never fail",
+			"canaries", unresolved)
+	}
 
 	switch {
 	case st.State == IsolationFailed:
@@ -384,18 +422,39 @@ func (c *NetChecker) Status() NetStatus {
 	return st
 }
 
-// Run checks once at once, then every interval, until ctx ends. It blocks, so
-// start it with go.
+// nextCheckDelay is how long Run waits after a check that ended in state. A
+// failed result is re-checked sooner (retry doubles from retryBase, capped at
+// the interval); any other result resets the backoff and waits a full interval.
+// It returns the delay and the retry value to pass in next time.
+func nextCheckDelay(state IsolationState, retry, retryBase, interval time.Duration) (wait, nextRetry time.Duration) {
+	if state != IsolationFailed {
+		return interval, 0
+	}
+	if retry == 0 {
+		retry = retryBase
+	} else {
+		retry *= 2
+	}
+	if retry > interval {
+		retry = interval
+	}
+	return retry, retry
+}
+
+// Run checks once at once, then every interval (sooner after a failed result,
+// see netCheckRetryBase), until ctx ends. It blocks, so start it with go.
 func (c *NetChecker) Run(ctx context.Context) {
-	c.Check(ctx)
-	t := time.NewTicker(c.interval)
-	defer t.Stop()
+	var retry time.Duration
 	for {
+		st := c.Check(ctx)
+		var wait time.Duration
+		wait, retry = nextCheckDelay(st.State, retry, c.retryBase, c.interval)
+		t := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
+			t.Stop()
 			return
 		case <-t.C:
-			c.Check(ctx)
 		}
 	}
 }

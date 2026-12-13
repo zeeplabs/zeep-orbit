@@ -61,6 +61,9 @@ func TestBuilderRebuildPreview_IsIdempotentWhileOneIsActive(t *testing.T) {
 	if w.Code != http.StatusConflict || bhErrorBody(t, w) != "a turn is already in progress" {
 		t.Fatalf("second: want 409, got %d: %s", w.Code, w.Body.String())
 	}
+	if got := decodeJSON[map[string]string](t, w)["reason"]; got != rebuildReasonTurnActive {
+		t.Errorf("reason = %q, want %q (the UI waits for the running turn instead of showing an error)", got, rebuildReasonTurnActive)
+	}
 	if e.turnCount(t, sess.ID) != 1 {
 		t.Error("a repeated request must not queue a second install")
 	}
@@ -80,6 +83,9 @@ func TestBuilderRebuildPreview_NothingToRebuildFromIs409(t *testing.T) {
 	w := e.rebuildPreview(t, e.viewer, sess.ID)
 	if w.Code != http.StatusConflict || bhErrorBody(t, w) != builderNothingToRebuildMsg {
 		t.Fatalf("want 409 %q, got %d: %s", builderNothingToRebuildMsg, w.Code, w.Body.String())
+	}
+	if got := decodeJSON[map[string]string](t, w)["reason"]; got != rebuildReasonNothingToRebuild {
+		t.Errorf("reason = %q, want %q", got, rebuildReasonNothingToRebuild)
 	}
 	if e.turnCount(t, sess.ID) != 0 {
 		t.Error("a refused rebuild must not create a turn")

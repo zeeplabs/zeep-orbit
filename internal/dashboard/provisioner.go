@@ -1082,6 +1082,43 @@ func provisionZeepSystemOnce(ctx context.Context, pool *db.Pool) error {
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
 			PRIMARY KEY (session_id, version)
 		)`,
+		// Per-table row retention (table-row-retention spec). At most one
+		// config per app table; the retention runner deletes rows whose
+		// column_name is older than days and that match clauses (literal-only
+		// policy clauses). last_* summarize the latest run so a 0-row run
+		// needs no run-log row. Table drops remove the config in
+		// DeleteAppTable; app deletes cascade.
+		`CREATE TABLE IF NOT EXISTS zeep_system.table_retention (
+			app_id       UUID        NOT NULL REFERENCES zeep_system.apps(id) ON DELETE CASCADE,
+			table_name   TEXT        NOT NULL,
+			column_name  TEXT        NOT NULL,
+			days         INTEGER     NOT NULL CHECK (days BETWEEN 1 AND 36500),
+			clauses      JSONB       NOT NULL DEFAULT '[]',
+			enabled      BOOLEAN     NOT NULL DEFAULT true,
+			last_run_at  TIMESTAMPTZ,
+			last_deleted BIGINT,
+			last_outcome TEXT,
+			created_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+			created_by   UUID        REFERENCES zeep_system.dashboard_users(id) ON DELETE SET NULL,
+			updated_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+			updated_by   UUID        REFERENCES zeep_system.dashboard_users(id) ON DELETE SET NULL,
+			PRIMARY KEY (app_id, table_name)
+		)`,
+		// Retention run log: counts, timing and a fixed error category only,
+		// never row values or condition literals (RETAIN-12). Pruned after 90
+		// days by the runner itself.
+		`CREATE TABLE IF NOT EXISTS zeep_system.table_retention_runs (
+			id           UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+			app_id       UUID        NOT NULL REFERENCES zeep_system.apps(id) ON DELETE CASCADE,
+			table_name   TEXT        NOT NULL,
+			started_at   TIMESTAMPTZ NOT NULL,
+			finished_at  TIMESTAMPTZ NOT NULL,
+			rows_deleted BIGINT      NOT NULL,
+			status       TEXT        NOT NULL CHECK (status IN ('ok', 'partial', 'error')),
+			error_code   TEXT
+		)`,
+		`CREATE INDEX IF NOT EXISTS table_retention_runs_lookup_idx
+		   ON zeep_system.table_retention_runs (app_id, table_name, started_at DESC)`,
 	}
 
 	for _, stmt := range stmts {
