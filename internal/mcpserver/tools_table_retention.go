@@ -37,7 +37,7 @@ type orbitSetTableRetentionInput struct {
 	Remove    bool                        `json:"remove,omitempty" jsonschema:"true removes the table's retention config; every other field is then ignored"`
 	Column    string                      `json:"column,omitempty" jsonschema:"timestamptz reference column: created_at, updated_at, deleted_at or a user timestamptz column"`
 	Days      int                         `json:"days,omitempty" jsonschema:"delete rows whose column is older than this many days (1 to 36500)"`
-	Clauses   []orbitRetentionClauseInput `json:"clauses,omitempty" jsonschema:"optional literal-only condition; only matching rows are deleted. Omitted means no condition (full replace)"`
+	Clauses   []orbitRetentionClauseInput `json:"clauses,omitempty" jsonschema:"literal-only condition; only matching rows are deleted. Required unless remove is true: send [] for no condition (full replace, an omitted key is refused)"`
 	Enabled   *bool                       `json:"enabled,omitempty" jsonschema:"false pauses deletion but keeps the config; omitted keeps the current value (true for a new config)"`
 }
 
@@ -66,7 +66,7 @@ func registerRetentionTools(server *mcp.Server, deps ToolDeps) {
 		Name: "orbit_set_table_retention",
 		Description: "Set or remove a table's row retention. The server periodically and permanently DELETEs rows whose " +
 			"timestamptz column is older than days and that match the optional literal-only condition; rows with a NULL " +
-			"column are never deleted. Full replace: omitted clauses means no condition. Use remove: true to delete the config. Admin only.",
+			"column are never deleted. Full replace: always send clauses, [] for no condition (an omitted clauses is refused, so changing only days can never silently drop an existing condition). Use remove: true to delete the config. Admin only.",
 	}, func(ctx context.Context, _ *mcp.CallToolRequest, in orbitSetTableRetentionInput) (*mcp.CallToolResult, any, error) {
 		user, ok := dashboard.UserFromContext(ctx)
 		if !ok {
@@ -78,14 +78,19 @@ func registerRetentionTools(server *mcp.Server, deps ToolDeps) {
 			}
 			return nil, orbitGetTableRetentionOutput{Retention: nil}, nil
 		}
-		clauses := make([]dashboard.PolicyClause, len(in.Clauses))
-		for i, c := range in.Clauses {
-			clauses[i] = dashboard.PolicyClause{
-				Column:      c.Column,
-				Operator:    c.Operator,
-				ValueSource: c.ValueSource,
-				Value:       c.Value,
-				Logic:       c.Logic,
+		// nil (key omitted) must stay nil so SetTableRetentionForUser can refuse
+		// it; [] is an explicit "no condition".
+		var clauses []dashboard.PolicyClause
+		if in.Clauses != nil {
+			clauses = make([]dashboard.PolicyClause, len(in.Clauses))
+			for i, c := range in.Clauses {
+				clauses[i] = dashboard.PolicyClause{
+					Column:      c.Column,
+					Operator:    c.Operator,
+					ValueSource: c.ValueSource,
+					Value:       c.Value,
+					Logic:       c.Logic,
+				}
 			}
 		}
 		ret, err := deps.DashH.SetTableRetentionForUser(ctx, user, in.AppID, in.TableName, dashboard.RetentionInput{

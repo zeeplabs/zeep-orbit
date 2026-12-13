@@ -1304,6 +1304,9 @@ func (h *Handler) CreateAppTableForUser(ctx context.Context, user *DashboardUser
 	if err := validateTableInput(table, app.EndUserAuthEnabled(), app.Tables); err != nil {
 		return nil, &ValidationError{msg: err.Error()}
 	}
+	if err := h.checkNewIndexNames(ctx, schemaNameForDB(app.Name), config.TableConfig{Name: table.Name, Columns: table.Columns}, nil, table.Indexes); err != nil {
+		return nil, err
+	}
 
 	// Provision the physical table before persisting its metadata row — if
 	// Apply fails, nothing should be left behind for the dashboard to think
@@ -1355,6 +1358,8 @@ func (h *Handler) CreateAppTable(w http.ResponseWriter, r *http.Request) {
 		var valErr *ValidationError
 		var typeErr *provisioner.TypeChangeError
 		var colErr *provisioner.ColumnConstraintError
+		var provValErr *provisioner.ValidationError
+		var idxErr *provisioner.IndexConflictError
 		switch {
 		case errors.Is(err, ErrNotFound):
 			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
@@ -1364,6 +1369,10 @@ func (h *Handler) CreateAppTable(w http.ResponseWriter, r *http.Request) {
 			h.writeError(w, r, http.StatusInternalServerError, "failed to load system config", err)
 		case errors.As(err, &valErr):
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": valErr.Error()})
+		case errors.As(err, &provValErr):
+			h.writeError(w, r, http.StatusBadRequest, provValErr.Error(), err)
+		case errors.As(err, &idxErr):
+			h.writeError(w, r, http.StatusConflict, idxErr.Error(), err)
 		case errors.As(err, &typeErr):
 			h.writeError(w, r, http.StatusBadRequest, typeErr.Error(), err)
 		case errors.As(err, &colErr):
@@ -1490,6 +1499,10 @@ func (h *Handler) UpdateAppTable(w http.ResponseWriter, r *http.Request) {
 	table := AppTableRow{Name: existingTable.Name, RLS: body.RLS, Columns: body.Columns, Indexes: body.Indexes}
 	if err := validateTableInput(table, app.EndUserAuthEnabled(), otherTables); err != nil {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
+	if err := h.checkNewIndexNames(r.Context(), schemaNameForDB(app.Name), config.TableConfig{Name: table.Name, Columns: table.Columns}, existingTable.Indexes, table.Indexes); err != nil {
+		h.writeIndexNameError(w, r, err)
 		return
 	}
 
@@ -1743,6 +1756,49 @@ func (h *Handler) AddTableColumnForUser(ctx context.Context, user *DashboardUser
 	return &row, nil
 }
 
+// checkNewIndexNames validates the index names of a write that are not in the
+// table's stored metadata yet. Such a name must be a plain identifier
+// (lowercase letters, digits, underscore: the same rule as tables and
+// columns, and the one the UI enforces), and must not collide with an index
+// that still exists in the app's schema with another definition: removing an
+// index from the metadata never drops it, and CREATE INDEX IF NOT EXISTS would
+// then keep the old definition while the metadata claims the new one. An
+// orphan that is exactly what would be built is adopted. Names already stored
+// are left alone, so tables created before this check keep working.
+func (h *Handler) checkNewIndexNames(ctx context.Context, schemaName string, table config.TableConfig, stored, incoming []config.IndexConfig) error {
+	known := make(map[string]bool, len(stored))
+	for _, ix := range stored {
+		known[ix.Name] = true
+	}
+	for _, ix := range incoming {
+		if known[ix.Name] {
+			continue
+		}
+		if !identRe.MatchString(ix.Name) {
+			return &ValidationError{msg: "index name must be lowercase letters, digits, or underscores (max 63), starting with a letter"}
+		}
+		if err := h.prov.CheckNewIndex(ctx, schemaName, table, ix); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// writeIndexNameError answers a failed checkNewIndexNames from a handler that
+// writes its own responses.
+func (h *Handler) writeIndexNameError(w http.ResponseWriter, r *http.Request, err error) {
+	var valErr *ValidationError
+	var conflict *provisioner.IndexConflictError
+	switch {
+	case errors.As(err, &valErr):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": valErr.Error()})
+	case errors.As(err, &conflict):
+		h.writeError(w, r, http.StatusConflict, conflict.Error(), err)
+	default:
+		h.writeError(w, r, http.StatusInternalServerError, "internal error", err)
+	}
+}
+
 // ErrIndexAlreadyExists is returned by AddTableIndexForUser when the
 // requested index name already exists on the table.
 var ErrIndexAlreadyExists = errors.New("dashboard: index already exists")
@@ -1788,6 +1844,9 @@ func (h *Handler) AddTableIndexForUser(ctx context.Context, user *DashboardUser,
 	table := AppTableRow{Name: existingTable.Name, RLS: existingTable.RLS, Columns: existingTable.Columns, Indexes: mergedIndexes}
 	if err := validateTableInput(table, app.EndUserAuthEnabled(), otherTables); err != nil {
 		return nil, &ValidationError{msg: err.Error()}
+	}
+	if err := h.checkNewIndexNames(ctx, schemaNameForDB(app.Name), config.TableConfig{Name: table.Name, Columns: table.Columns}, existingTable.Indexes, []config.IndexConfig{idx}); err != nil {
+		return nil, err
 	}
 
 	cfg := buildAppConfig(app)
@@ -2688,11 +2747,17 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, status int,
 func (h *Handler) writeProvisioningError(w http.ResponseWriter, r *http.Request, err error) {
 	var typeErr *provisioner.TypeChangeError
 	var colErr *provisioner.ColumnConstraintError
+	var valErr *provisioner.ValidationError
+	var idxErr *provisioner.IndexConflictError
 	switch {
 	case errors.As(err, &typeErr):
 		h.writeError(w, r, http.StatusBadRequest, typeErr.Error(), err)
 	case errors.As(err, &colErr):
 		h.writeError(w, r, http.StatusBadRequest, colErr.Error(), err)
+	case errors.As(err, &valErr):
+		h.writeError(w, r, http.StatusBadRequest, valErr.Error(), err)
+	case errors.As(err, &idxErr):
+		h.writeError(w, r, http.StatusConflict, idxErr.Error(), err)
 	default:
 		h.writeError(w, r, http.StatusInternalServerError, "provisioning failed — check server logs for details", err)
 	}

@@ -113,6 +113,7 @@ func TestOrbitTableRetention_RejectsClaimAndBadDays(t *testing.T) {
 	}
 	res = callRetentionTool(t, sess, "orbit_set_table_retention", map[string]any{
 		"app_id": appID, "table_name": "sessions", "column": "created_at", "days": 0,
+		"clauses": []map[string]any{},
 	})
 	if !res.IsError || !strings.Contains(toolErrorText(res), "days must be between") {
 		t.Fatalf("days 0: expected range error, got %+v", toolErrorText(res))
@@ -135,5 +136,51 @@ func TestOrbitTableRetention_EditorForbidden(t *testing.T) {
 	})
 	if !res.IsError || !strings.Contains(toolErrorText(res), "forbidden") {
 		t.Fatalf("editor: expected forbidden, got %q", toolErrorText(res))
+	}
+}
+
+// A caller who only wants to change days must not silently drop the stored
+// condition: the tool is a full replace, so an omitted clauses is refused and
+// the existing config stays as it was. [] is the explicit "no condition".
+func TestOrbitTableRetention_OmittedClausesIsRefusedAndKeepsTheCondition(t *testing.T) {
+	pool, appID, token := retentionToolFixture(t, "tools-retention-omit", "tools-retention-omit@example.com")
+	sess := startMCPSession(t, pool, token)
+
+	res := callRetentionTool(t, sess, "orbit_set_table_retention", map[string]any{
+		"app_id": appID, "table_name": "sessions", "column": "created_at", "days": 30,
+		"clauses": []map[string]any{{"column": "deleted_at", "operator": "IS NOT NULL"}},
+	})
+	if res.IsError {
+		t.Fatalf("set: %s", toolErrorText(res))
+	}
+
+	res = callRetentionTool(t, sess, "orbit_set_table_retention", map[string]any{
+		"app_id": appID, "table_name": "sessions", "column": "created_at", "days": 5,
+	})
+	if !res.IsError || !strings.Contains(toolErrorText(res), "clauses is required") {
+		t.Fatalf("omitted clauses: expected a clear refusal, got %+v", toolErrorText(res))
+	}
+
+	res = callRetentionTool(t, sess, "orbit_get_table_retention", map[string]any{"app_id": appID, "table_name": "sessions"})
+	var got struct {
+		Retention *dashboard.TableRetention `json:"retention"`
+	}
+	decodeToolResult(t, res, &got)
+	if got.Retention == nil || got.Retention.Days != 30 || len(got.Retention.Clauses) != 1 {
+		t.Fatalf("the stored config must be untouched by the refused call, got %+v", got.Retention)
+	}
+
+	res = callRetentionTool(t, sess, "orbit_set_table_retention", map[string]any{
+		"app_id": appID, "table_name": "sessions", "column": "created_at", "days": 5,
+		"clauses": []map[string]any{},
+	})
+	if res.IsError {
+		t.Fatalf("explicit empty clauses must be accepted: %s", toolErrorText(res))
+	}
+	res = callRetentionTool(t, sess, "orbit_get_table_retention", map[string]any{"app_id": appID, "table_name": "sessions"})
+	got.Retention = nil
+	decodeToolResult(t, res, &got)
+	if got.Retention == nil || got.Retention.Days != 5 || len(got.Retention.Clauses) != 0 {
+		t.Fatalf("explicit [] must clear the condition, got %+v", got.Retention)
 	}
 }

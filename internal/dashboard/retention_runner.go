@@ -61,6 +61,11 @@ type RetentionRunner struct {
 	batchTimeout time.Duration
 	runLogDays   int
 
+	// onTableStart, when set, runs before each table of a pass is reloaded.
+	// Tests use it to change a config in the middle of a pass; it is nil in
+	// production.
+	onTableStart func(appName, tableName string)
+
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	done   chan struct{}
@@ -179,12 +184,29 @@ func (r *RetentionRunner) RunOnce(ctx context.Context) (RetentionSummary, error)
 	if err != nil {
 		return sum, err
 	}
-	for _, t := range targets {
+	for _, snap := range targets {
 		if ctx.Err() != nil {
 			break
 		}
+		if r.onTableStart != nil {
+			r.onTableStart(snap.appName, snap.tableName)
+		}
+		// A pass can take minutes, so the snapshot may be stale by the time a
+		// table's turn comes: an admin may have disabled it, removed it or
+		// narrowed its condition. Re-read it and act on the current row, never
+		// on the snapshot.
+		t, err := reloadRetentionTarget(ctx, conn, snap)
+		if err != nil {
+			if ctx.Err() == nil {
+				r.log.Error("retention: reload config failed, table skipped", "app", snap.appName, "table", snap.tableName, "err", err)
+			}
+			continue
+		}
+		if t == nil {
+			continue // disabled or removed since the pass started
+		}
 		sum.Tables++
-		sum.RowsDeleted += r.runTable(ctx, conn, t)
+		sum.RowsDeleted += r.runTable(ctx, conn, *t)
 	}
 
 	if ctx.Err() == nil {
@@ -195,22 +217,28 @@ func (r *RetentionRunner) RunOnce(ctx context.Context) (RetentionSummary, error)
 	return sum, nil
 }
 
-func loadRetentionTargets(ctx context.Context, conn *pgxpool.Conn) ([]retentionTarget, error) {
-	rows, err := conn.Query(ctx,
-		`SELECT r.app_id, a.name, r.table_name, r.column_name, r.days, r.clauses, t.columns
+const retentionTargetSelect = `SELECT r.app_id, a.name, r.table_name, r.column_name, r.days, r.clauses, t.columns
 		 FROM zeep_system.table_retention r
 		 JOIN zeep_system.apps a ON a.id = r.app_id
 		 LEFT JOIN zeep_system.app_tables t ON t.app_id = r.app_id AND t.name = r.table_name
-		 WHERE r.enabled
-		 ORDER BY a.name, r.table_name`)
+		 WHERE r.enabled`
+
+func scanRetentionTarget(row pgx.Row) (retentionTarget, error) {
+	var t retentionTarget
+	err := row.Scan(&t.appID, &t.appName, &t.tableName, &t.column, &t.days, &t.clauses, &t.columns)
+	return t, err
+}
+
+func loadRetentionTargets(ctx context.Context, conn *pgxpool.Conn) ([]retentionTarget, error) {
+	rows, err := conn.Query(ctx, retentionTargetSelect+` ORDER BY a.name, r.table_name`)
 	if err != nil {
 		return nil, fmt.Errorf("retention: load configs: %w", err)
 	}
 	defer rows.Close()
 	var out []retentionTarget
 	for rows.Next() {
-		var t retentionTarget
-		if err := rows.Scan(&t.appID, &t.appName, &t.tableName, &t.column, &t.days, &t.clauses, &t.columns); err != nil {
+		t, err := scanRetentionTarget(rows)
+		if err != nil {
 			return nil, fmt.Errorf("retention: scan config: %w", err)
 		}
 		out = append(out, t)
@@ -219,6 +247,19 @@ func loadRetentionTargets(ctx context.Context, conn *pgxpool.Conn) ([]retentionT
 		return nil, fmt.Errorf("retention: load configs: %w", err)
 	}
 	return out, nil
+}
+
+// reloadRetentionTarget re-reads one config right before its table runs. It
+// returns nil when the config is no longer enabled (or was removed).
+func reloadRetentionTarget(ctx context.Context, conn *pgxpool.Conn, t retentionTarget) (*retentionTarget, error) {
+	cur, err := scanRetentionTarget(conn.QueryRow(ctx, retentionTargetSelect+` AND r.app_id = $1 AND r.table_name = $2`, t.appID, t.tableName))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("retention: reload config: %w", err)
+	}
+	return &cur, nil
 }
 
 // runTable drains one table and records the outcome. Returns rows deleted.
@@ -236,8 +277,28 @@ func (r *RetentionRunner) runTable(ctx context.Context, conn *pgxpool.Conn, t re
 	} else {
 		ident := pgx.Identifier{schemaNameForDB(t.appName), t.tableName}.Sanitize()
 		deadline := started.Add(r.tableBudget)
+		blocked := &blockedRows{}
 		for {
-			n, err := r.deleteBatch(ctx, conn, ident, where)
+			var (
+				n    int64
+				more bool
+				err  error
+			)
+			if blocked.active {
+				n, more, err = r.deleteSkippingBlocked(ctx, conn, ident, where, blocked)
+			} else {
+				n, err = r.deleteBatch(ctx, conn, ident, where)
+				more = n >= int64(r.batchSize)
+				if err != nil && ctx.Err() == nil && isRowBlockedError(err) {
+					// A row the database refuses to delete (a RESTRICT foreign
+					// key, a cascade that outruns the statement timeout) rolled
+					// the whole batch back. Left alone, the next pass would pick
+					// the same rows and the table would never make progress, so
+					// from here on delete row by row and skip what is refused.
+					blocked.active = true
+					continue
+				}
+			}
 			deleted += n
 			if err != nil {
 				if ctx.Err() != nil {
@@ -248,13 +309,18 @@ func (r *RetentionRunner) runTable(ctx context.Context, conn *pgxpool.Conn, t re
 				}
 				break
 			}
-			if n < int64(r.batchSize) {
+			if !more {
 				break
 			}
 			if !time.Now().Before(deadline) || ctx.Err() != nil {
 				status = RetentionStatusPartial
 				break
 			}
+		}
+		if status != RetentionStatusPartial && errorCode == "" && blocked.count() > 0 {
+			status, errorCode = RetentionStatusError, blocked.category()
+			r.log.Warn("retention: rows left in place because the database refused to delete them",
+				"app", t.appName, "table", t.tableName, "category", errorCode, "rows", blocked.count())
 		}
 	}
 
@@ -308,6 +374,118 @@ func (r *RetentionRunner) deleteBatch(ctx context.Context, conn *pgxpool.Conn, i
 		return 0, err
 	}
 	return tag.RowsAffected(), nil
+}
+
+// maxBlockedRows bounds how many refused rows one table run remembers. Past
+// it the run stops with the error instead of scanning an ever longer skip list.
+const maxBlockedRows = 1000
+
+// blockedRows tracks the rows of one table run that the database refused to
+// delete, so the row-by-row fallback does not select them again.
+type blockedRows struct {
+	active  bool
+	ids     []string
+	fk      int
+	timeout int
+}
+
+func (b *blockedRows) count() int { return b.fk + b.timeout }
+
+func (b *blockedRows) category() string {
+	if b.fk > 0 {
+		return RetentionErrFKViolation
+	}
+	return RetentionErrTimeout
+}
+
+func (b *blockedRows) full() bool { return len(b.ids) >= maxBlockedRows }
+
+// isRowBlockedError reports whether err is one of the failures a single row
+// can cause: a foreign key that restricts its deletion, or a cascade that
+// outruns the statement timeout.
+func isRowBlockedError(err error) bool {
+	switch classifyRetentionError(err) {
+	case RetentionErrFKViolation, RetentionErrTimeout:
+		return true
+	}
+	return false
+}
+
+// deleteSkippingBlocked deletes up to batchSize matching rows one at a time,
+// each inside a savepoint, so a row the database refuses is left in place,
+// remembered in blocked and skipped from then on, while the rest of the batch
+// still goes. more reports whether another call may find rows. Any error that
+// is not a row-level refusal is returned and ends the table's run.
+func (r *RetentionRunner) deleteSkippingBlocked(ctx context.Context, conn *pgxpool.Conn, ident, where string, blocked *blockedRows) (deleted int64, more bool, err error) {
+	tx, err := conn.Begin(ctx)
+	if err != nil {
+		return 0, false, err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx)) //nolint:errcheck
+	// Trusted int, not user input. statement_timeout applies per statement, so
+	// every row gets the full budget.
+	if _, err := tx.Exec(ctx, fmt.Sprintf(`SET LOCAL statement_timeout = %d`, r.batchTimeout.Milliseconds())); err != nil {
+		return 0, false, err
+	}
+
+	skip := blocked.ids
+	if skip == nil {
+		skip = []string{} // a nil slice would be NULL and match nothing
+	}
+	rows, err := tx.Query(ctx, fmt.Sprintf(
+		`SELECT id::text FROM %s WHERE (%s) AND id::text <> ALL($1::text[]) LIMIT %d FOR UPDATE SKIP LOCKED`,
+		ident, where, r.batchSize), skip)
+	if err != nil {
+		return 0, false, err
+	}
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return 0, false, err
+		}
+		ids = append(ids, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, false, err
+	}
+
+	stop := false
+	for _, id := range ids {
+		sp, err := tx.Begin(ctx) // a savepoint
+		if err != nil {
+			return 0, false, err
+		}
+		// The predicate is checked again: the row may have changed since it was selected.
+		tag, err := sp.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE id = $1::uuid AND (%s)`, ident, where), id)
+		if err != nil {
+			_ = sp.Rollback(context.WithoutCancel(ctx))
+			if ctx.Err() != nil || !isRowBlockedError(err) {
+				return 0, false, err // the transaction rolls back: nothing of this call was deleted
+			}
+			if classifyRetentionError(err) == RetentionErrFKViolation {
+				blocked.fk++
+			} else {
+				blocked.timeout++
+			}
+			blocked.ids = append(blocked.ids, id)
+			if blocked.full() {
+				stop = true
+				break
+			}
+			continue
+		}
+		if err := sp.Commit(ctx); err != nil {
+			return 0, false, err
+		}
+		deleted += tag.RowsAffected()
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return 0, false, err
+	}
+	return deleted, !stop && len(ids) >= r.batchSize, nil
 }
 
 func classifyRetentionError(err error) string {

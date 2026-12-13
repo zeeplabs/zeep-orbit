@@ -158,6 +158,67 @@ func newTestRetentionRunner(f *retentionFixture) *RetentionRunner {
 
 // ---- handlers ----
 
+// The audit log is read by more people and kept longer than the rows the job
+// deletes, so a condition's literal (an email, a customer id) stays out of it.
+func TestTableRetentionAudit_DoesNotRecordConditionLiterals(t *testing.T) {
+	f := retentionTestPool(t)
+	ctx := context.Background()
+
+	const secret = "ana.silva@example.com"
+	body := `{"column":"created_at","days":30,"clauses":[{"column":"status","operator":"=","value_source":"literal","value":"` + secret + `"}]}`
+	if w := f.setRetention(t, body); w.Code != http.StatusOK {
+		t.Fatalf("set: %d %s", w.Code, w.Body)
+	}
+	if w := f.setRetention(t, `{"column":"created_at","days":7,"clauses":[]}`); w.Code != http.StatusOK {
+		t.Fatalf("update: %d %s", w.Code, w.Body)
+	}
+
+	var all string
+	if err := f.pool.QueryRow(ctx,
+		`SELECT COALESCE(string_agg(metadata::text, ' '), '') FROM zeep_system.audit_log WHERE action = 'app.table_retention.set'`).Scan(&all); err != nil {
+		t.Fatalf("read audit meta: %v", err)
+	}
+	if strings.Contains(all, secret) {
+		t.Fatalf("the audit log must not carry the condition literal, got %s", all)
+	}
+	if !strings.Contains(all, `"status"`) || !strings.Contains(all, `"has_value": true`) && !strings.Contains(all, `"has_value":true`) {
+		t.Fatalf("the audit entry should still name the column and say a value existed, got %s", all)
+	}
+}
+
+// PUT is a full replace. An omitted (or null) clauses must not be read as "no
+// condition": a client that only changed days would drop the stored condition
+// and the next run would delete every row older than that, not just the matching ones.
+func TestTableRetentionHandlers_OmittedClausesIsRefusedAndKeepsTheCondition(t *testing.T) {
+	f := retentionTestPool(t)
+	ctx := context.Background()
+
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"clauses":[{"column":"status","operator":"=","value_source":"literal","value":"closed"}]}`); w.Code != http.StatusOK {
+		t.Fatalf("set: %d %s", w.Code, w.Body)
+	}
+	for name, body := range map[string]string{
+		"omitted": `{"column":"created_at","days":5}`,
+		"null":    `{"column":"created_at","days":5,"clauses":null}`,
+	} {
+		w := f.setRetention(t, body)
+		if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "clauses is required") {
+			t.Fatalf("%s: want 400 mentioning clauses, got %d %s", name, w.Code, w.Body)
+		}
+	}
+	cur, err := GetTableRetention(ctx, f.pool, f.appID, "events")
+	if err != nil || cur == nil || cur.Days != 30 || len(cur.Clauses) != 1 {
+		t.Fatalf("the stored config must be untouched, got %+v (err %v)", cur, err)
+	}
+
+	if w := f.setRetention(t, `{"column":"created_at","days":5,"clauses":[]}`); w.Code != http.StatusOK {
+		t.Fatalf("explicit []: %d %s", w.Code, w.Body)
+	}
+	cur, err = GetTableRetention(ctx, f.pool, f.appID, "events")
+	if err != nil || cur == nil || cur.Days != 5 || len(cur.Clauses) != 0 {
+		t.Fatalf("explicit [] must clear the condition, got %+v (err %v)", cur, err)
+	}
+}
+
 func TestTableRetentionHandlers_SetGetDeleteAndAudit(t *testing.T) {
 	f := retentionTestPool(t)
 	ctx := context.Background()
@@ -175,10 +236,10 @@ func TestTableRetentionHandlers_SetGetDeleteAndAudit(t *testing.T) {
 	}
 
 	// Disabling keeps the config; omitting enabled keeps the current value.
-	if w := f.setRetention(t, `{"column":"created_at","days":30,"enabled":false}`); w.Code != http.StatusOK {
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"enabled":false,"clauses":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("disable: %d %s", w.Code, w.Body)
 	}
-	if w := f.setRetention(t, `{"column":"expires_at","days":10}`); w.Code != http.StatusOK {
+	if w := f.setRetention(t, `{"column":"expires_at","days":10,"clauses":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("update: %d %s", w.Code, w.Body)
 	}
 	cur, err := GetTableRetention(ctx, f.pool, f.appID, "events")
@@ -227,10 +288,10 @@ func TestTableRetentionHandlers_SetGetDeleteAndAudit(t *testing.T) {
 func TestTableRetentionHandlers_Validation(t *testing.T) {
 	f := retentionTestPool(t)
 	for name, body := range map[string]string{
-		"text column":    `{"column":"status","days":30}`,
-		"unknown column": `{"column":"nope","days":30}`,
-		"days zero":      `{"column":"created_at","days":0}`,
-		"days too big":   `{"column":"created_at","days":36501}`,
+		"text column":    `{"column":"status","days":30,"clauses":[]}`,
+		"unknown column": `{"column":"nope","days":30,"clauses":[]}`,
+		"days zero":      `{"column":"created_at","days":0,"clauses":[]}`,
+		"days too big":   `{"column":"created_at","days":36501,"clauses":[]}`,
 		"claim clause":   `{"column":"created_at","days":30,"clauses":[{"column":"status","operator":"=","value_source":"claim","value":"sub"}]}`,
 	} {
 		if w := f.setRetention(t, body); w.Code != http.StatusBadRequest {
@@ -277,7 +338,7 @@ func TestTableRetentionPreview_CountsWithoutDeleting(t *testing.T) {
 func TestDeleteAppTable_RemovesRetention(t *testing.T) {
 	f := retentionTestPool(t)
 	ctx := context.Background()
-	if w := f.setRetention(t, `{"column":"created_at","days":30}`); w.Code != http.StatusOK {
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"clauses":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("set: %d", w.Code)
 	}
 	var tableID string
@@ -322,7 +383,7 @@ func TestRetentionRunner_DeletesOnlyExpiredMatchingNonNull(t *testing.T) {
 	}
 
 	// expires_at reference: NULL rows stay.
-	if w := f.setRetention(t, `{"column":"expires_at","days":1}`); w.Code != http.StatusOK {
+	if w := f.setRetention(t, `{"column":"expires_at","days":1,"clauses":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("set: %d", w.Code)
 	}
 	if _, err := newTestRetentionRunner(f).RunOnce(ctx); err != nil {
@@ -353,7 +414,7 @@ func TestRetentionRunner_DisabledAndUnconfiguredUntouched(t *testing.T) {
 	if _, err := newTestRetentionRunner(f).RunOnce(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if w := f.setRetention(t, `{"column":"created_at","days":30,"enabled":false}`); w.Code != http.StatusOK {
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"enabled":false,"clauses":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("set: %d", w.Code)
 	}
 	if _, err := newTestRetentionRunner(f).RunOnce(ctx); err != nil {
@@ -371,7 +432,7 @@ func TestRetentionRunner_BatchesAndSkipsLockedRows(t *testing.T) {
 		f.insertEvent(t, 40, "closed")
 	}
 	locked := f.insertEvent(t, 40, "closed")
-	if w := f.setRetention(t, `{"column":"created_at","days":30}`); w.Code != http.StatusOK {
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"clauses":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("set: %d", w.Code)
 	}
 
@@ -414,7 +475,7 @@ func TestRetentionRunner_TimeBudgetPartial(t *testing.T) {
 	for i := 0; i < 5; i++ {
 		f.insertEvent(t, 40, "closed")
 	}
-	if w := f.setRetention(t, `{"column":"created_at","days":30}`); w.Code != http.StatusOK {
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"clauses":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("set: %d", w.Code)
 	}
 	r := newTestRetentionRunner(f)
@@ -467,7 +528,7 @@ func TestRetentionRunner_FKRestrictLoggedAndOthersContinue(t *testing.T) {
 	if _, err := f.pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %q.event_notes (event_id) VALUES ($1)`, retentionTestApp), parent); err != nil {
 		t.Fatal(err)
 	}
-	if w := f.setRetention(t, `{"column":"created_at","days":30}`); w.Code != http.StatusOK {
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"clauses":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("set: %d", w.Code)
 	}
 	// A second, healthy config on another table still runs.
@@ -494,13 +555,124 @@ func TestRetentionRunner_FKRestrictLoggedAndOthersContinue(t *testing.T) {
 	}
 }
 
+// One row the database refuses to delete (a RESTRICT foreign key) used to roll
+// back the whole batch, so the next pass picked the same rows and the table
+// never made progress. The refused row now stays and everything else goes.
+func TestRetentionRunner_FKRestrictedRowDoesNotBlockTheRest(t *testing.T) {
+	f := retentionTestPool(t)
+	ctx := context.Background()
+	parent := f.insertEvent(t, 40, "closed")
+	if _, err := f.pool.Exec(ctx, fmt.Sprintf(`INSERT INTO %q.event_notes (event_id) VALUES ($1)`, retentionTestApp), parent); err != nil {
+		t.Fatal(err)
+	}
+	free := []string{f.insertEvent(t, 40, "closed"), f.insertEvent(t, 41, "closed"), f.insertEvent(t, 42, "closed")}
+	fresh := f.insertEvent(t, 1, "open")
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"clauses":[]}`); w.Code != http.StatusOK {
+		t.Fatalf("set: %d", w.Code)
+	}
+
+	r := newTestRetentionRunner(f)
+	sum, err := r.RunOnce(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	left := f.remainingEvents(t)
+	if !left[parent] || !left[fresh] {
+		t.Fatalf("the referenced row and the fresh row must stay, left=%v", left)
+	}
+	for _, id := range free {
+		if left[id] {
+			t.Fatalf("unreferenced expired row %s must be deleted despite the refused one", id)
+		}
+	}
+	if sum.RowsDeleted != 3 {
+		t.Fatalf("rows deleted = %d, want 3", sum.RowsDeleted)
+	}
+	runs, _ := ListRetentionRuns(ctx, f.pool, f.appID, "events", 50, 0)
+	if len(runs) != 1 || runs[0].Status != RetentionStatusError || runs[0].ErrorCode != RetentionErrFKViolation || runs[0].RowsDeleted != 3 {
+		t.Fatalf("run log = %+v, want one error run with fk_violation and 3 rows", runs)
+	}
+
+	// A second pass must finish (no endless retry of the refused row) and report it again.
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, err := r.RunOnce(ctx); err != nil {
+			t.Errorf("second pass: %v", err)
+		}
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second pass did not finish")
+	}
+	if !f.remainingEvents(t)[parent] {
+		t.Fatal("the referenced row must still be there")
+	}
+}
+
+// A pass works from a snapshot of the configs and a table can take a while, so
+// a config disabled (or narrowed) in the meantime must not run with the old values.
+func TestRetentionRunner_ReloadsTheConfigBeforeEachTable(t *testing.T) {
+	f := retentionTestPool(t)
+	ctx := context.Background()
+	old := f.insertEvent(t, 40, "closed")
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"clauses":[]}`); w.Code != http.StatusOK {
+		t.Fatalf("set: %d", w.Code)
+	}
+	// "event_notes" sorts before "events", so it runs first and the hook below
+	// fires while "events" is still waiting in the snapshot.
+	if _, err := UpsertTableRetention(ctx, f.pool, f.appID, "event_notes", "created_at", 1, []PolicyClause{}, true, ""); err != nil {
+		t.Fatal(err)
+	}
+
+	r := newTestRetentionRunner(f)
+	r.onTableStart = func(app, table string) {
+		if table != "event_notes" {
+			return
+		}
+		if w := f.setRetention(t, `{"column":"created_at","days":30,"enabled":false,"clauses":[]}`); w.Code != http.StatusOK {
+			t.Errorf("disable during the pass: %d", w.Code)
+		}
+	}
+	sum, err := r.RunOnce(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !f.remainingEvents(t)[old] {
+		t.Fatal("the config was disabled before its turn: its expired row must not be deleted")
+	}
+	if sum.Tables != 1 {
+		t.Fatalf("tables processed = %d, want 1 (the disabled one is skipped)", sum.Tables)
+	}
+	if runs, _ := ListRetentionRuns(ctx, f.pool, f.appID, "events", 50, 0); len(runs) != 0 {
+		t.Fatalf("a skipped table must not log a run, got %+v", runs)
+	}
+
+	// And a narrowed condition is the one that applies: re-enable with a condition nothing matches.
+	r.onTableStart = func(app, table string) {
+		if table != "event_notes" {
+			return
+		}
+		if w := f.setRetention(t, `{"column":"created_at","days":30,"clauses":[{"column":"status","operator":"=","value_source":"literal","value":"never"}]}`); w.Code != http.StatusOK {
+			t.Errorf("narrow during the pass: %d", w.Code)
+		}
+	}
+	if _, err := r.RunOnce(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if !f.remainingEvents(t)[old] {
+		t.Fatal("the narrowed condition matches nothing: the row must stay")
+	}
+}
+
 func TestRetentionRunner_ConcurrentReplicasDeleteOnce(t *testing.T) {
 	f := retentionTestPool(t)
 	ctx := context.Background()
 	for i := 0; i < 20; i++ {
 		f.insertEvent(t, 40, "closed")
 	}
-	if w := f.setRetention(t, `{"column":"created_at","days":30}`); w.Code != http.StatusOK {
+	if w := f.setRetention(t, `{"column":"created_at","days":30,"clauses":[]}`); w.Code != http.StatusOK {
 		t.Fatalf("set: %d", w.Code)
 	}
 

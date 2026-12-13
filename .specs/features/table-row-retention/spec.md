@@ -64,7 +64,7 @@ An Orbit app has no way to delete rows automatically once they pass a deadline. 
 5. WHEN an admin removes the retention config THEN the system SHALL stop deleting rows from that table from the next run on.
 6. WHEN an admin disables retention THEN the system SHALL keep the config but SHALL NOT delete rows until it is enabled again.
 7. IF the caller lacks the permission that manages table policies for that app THEN the system SHALL reject with `403` and change nothing.
-8. WHEN a config is created, changed or removed THEN the system SHALL write an audit-log entry (actor, app, table, before/after config).
+8. WHEN a config is created, changed or removed THEN the system SHALL write an audit-log entry (actor, app, table, before/after config). Conditions are recorded by column, operator and logic only, never by their literal values (they are typed by an admin and can be personal data).
 
 **Independent Test**: `PUT` a config for a table with a `timestamptz` column and `days = 30`; `GET` returns it. `PUT` with a `text` column returns `400`.
 
@@ -115,7 +115,7 @@ An Orbit app has no way to delete rows automatically once they pass a deadline. 
 
 **Acceptance Criteria**:
 
-1. `orbit_set_table_retention` SHALL accept app, table, column, days, enabled and optional clauses, run the same validation and permission checks as the REST endpoint, and write the same audit entry.
+1. `orbit_set_table_retention` SHALL accept app, table, column, days, enabled and clauses (required: `[]` for no condition, because the call is a full replace and an omitted key would silently drop the stored condition), run the same validation and permission checks as the REST endpoint, and write the same audit entry.
 2. `orbit_set_table_retention` SHALL support removing the config (explicit `remove: true`), not by omitting fields.
 3. `orbit_get_table_retention` SHALL return the config (or "none") plus `last_run_at`, `last_deleted`, `last_outcome`.
 4. Tool errors SHALL be in English, same as REST.
