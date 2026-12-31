@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -116,13 +117,22 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := IssueJWT([]byte(app.Config.Auth.JWTSecret), userID, body.Email, app.Config.Name, role)
+	sessionID, refreshToken, err := h.createSession(r.Context(), schema, userID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
+
+	token, err := IssueSessionJWT([]byte(app.Config.Auth.JWTSecret), userID, body.Email, app.Config.Name, role, sessionID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to issue token")
 		return
 	}
 
-	writeJSON(w, http.StatusCreated, map[string]string{"token": token})
+	writeJSON(w, http.StatusCreated, map[string]string{
+		"token":         token,
+		"refresh_token": refreshToken,
+	})
 }
 
 // Login handles POST /{app}/auth/login
@@ -176,24 +186,15 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := IssueJWT([]byte(app.Config.Auth.JWTSecret), userID, body.Email, app.Config.Name, role)
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to issue token")
-		return
-	}
-
-	refreshToken, err := generateRefreshToken()
-	if err != nil {
-		writeError(w, http.StatusInternalServerError, "failed to generate refresh token")
-		return
-	}
-
-	_, err = h.pool.Exec(r.Context(),
-		fmt.Sprintf(`INSERT INTO %q."_auth_sessions" (user_id, refresh_token, expires_at) VALUES ($1, $2, $3)`, schema),
-		userID, refreshToken, time.Now().Add(refreshTTL),
-	)
+	sessionID, refreshToken, err := h.createSession(r.Context(), schema, userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
+		return
+	}
+
+	token, err := IssueSessionJWT([]byte(app.Config.Auth.JWTSecret), userID, body.Email, app.Config.Name, role, sessionID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "failed to issue token")
 		return
 	}
 
@@ -201,6 +202,21 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		"token":         token,
 		"refresh_token": refreshToken,
 	})
+}
+
+// createSession opens a login session for userID and returns its id (the
+// JWT's sid claim) and refresh token.
+func (h *Handler) createSession(ctx context.Context, schema, userID string) (string, string, error) {
+	refreshToken, err := generateRefreshToken()
+	if err != nil {
+		return "", "", err
+	}
+	var sessionID string
+	err = h.pool.QueryRow(ctx,
+		fmt.Sprintf(`INSERT INTO %q."_auth_sessions" (user_id, refresh_token, expires_at) VALUES ($1, $2, $3) RETURNING id`, schema),
+		userID, refreshToken, time.Now().Add(refreshTTL),
+	).Scan(&sessionID)
+	return sessionID, refreshToken, err
 }
 
 // Refresh handles POST /{app}/auth/refresh
@@ -269,7 +285,7 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	token, err := IssueJWT([]byte(app.Config.Auth.JWTSecret), userID, email, app.Config.Name, role)
+	token, err := IssueSessionJWT([]byte(app.Config.Auth.JWTSecret), userID, email, app.Config.Name, role, sessionID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to issue token")
 		return

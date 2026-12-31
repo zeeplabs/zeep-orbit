@@ -9,6 +9,10 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+
+- **End-user JWTs carry a `sid` claim** naming the login session behind them, the groundwork for revoking a single session (#176). `POST /{app}/auth/register` now opens a session too and returns `refresh_token` alongside `token`, like login does. Google sign-in does not open a session yet (#76). Tokens issued before this change keep working.
+
 ### Security
 
 - **A deactivated end user could keep getting new tokens.** `POST /{app}/auth/refresh` did not check the user's `active` flag, so anyone holding a refresh token kept receiving fresh JWTs after being deactivated in the dashboard. Google sign-in had the same gap and issued a token to a deactivated user. Both now refuse with `account is deactivated` (`403`, or `#error=` on the Google redirect flow) and leave the user row untouched. A JWT issued before the deactivation stays valid until it expires (up to 1 hour).

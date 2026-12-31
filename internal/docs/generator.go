@@ -489,12 +489,6 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 	base := fmt.Sprintf("/%s/auth", appName)
 	noSec := []map[string][]string{}
 
-	tokenResp := schemaOrRef{
-		Type: "object",
-		Properties: map[string]schemaOrRef{
-			"token": {Type: "string"},
-		},
-	}
 	tokenWithRefresh := schemaOrRef{
 		Type: "object",
 		Properties: map[string]schemaOrRef{
@@ -517,7 +511,7 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 			Required: []string{"email", "password"},
 		})},
 		Responses: map[string]response{
-			"201": {Description: "Created", Content: jsonContent(tokenResp)},
+			"201": {Description: "Created", Content: jsonContent(tokenWithRefresh)},
 			"400": {Description: "Bad Request"}, "409": {Description: "Conflict"},
 		},
 	}}
