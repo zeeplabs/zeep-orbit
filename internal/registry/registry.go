@@ -5,6 +5,7 @@ import (
 	"sync"
 
 	"github.com/zeeplabs/zeep-orbit/internal/config"
+	"github.com/zeeplabs/zeep-orbit/internal/realtime"
 )
 
 // All read and write operations are protected by RWMutex.
@@ -33,6 +34,9 @@ type App struct {
 	AuthProviders map[string]any
 	StorageConfig *config.StorageConfig
 	RateLimit     *config.RateLimitConfig
+	// Realtime is nil for an app never configured, and on an app object built
+	// by a writer that does not load it (see Register).
+	Realtime *realtime.AppConfig
 }
 
 type Table struct {
@@ -183,6 +187,10 @@ func (r *Registry) Apps() []*App {
 // Register adds or replaces a single app in the registry.
 func (r *Registry) Register(app *App) {
 	r.mu.Lock()
+	// Only a database snapshot (Replace) may remove a realtime config.
+	if old, ok := r.apps[app.Config.Name]; ok && app.Realtime == nil {
+		app.Realtime = old.Realtime
+	}
 	r.apps[app.Config.Name] = app
 	r.gen++
 	r.mu.Unlock()
