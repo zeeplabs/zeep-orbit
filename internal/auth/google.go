@@ -26,6 +26,10 @@ import (
 // URL that is not in the app's Google redirect_allowlist.
 const errRedirectNotAllowed = "redirect URL not allowed"
 
+// errUserDeactivated stops a Google sign-in for a user whose account was
+// deactivated in the dashboard.
+var errUserDeactivated = errors.New("account is deactivated")
+
 // AppGoogleHandler handles per-app Google OAuth sign-in.
 type AppGoogleHandler struct {
 	pool       *db.Pool
@@ -211,6 +215,10 @@ func (h *AppGoogleHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	userID, role, err := h.findOrCreateAppUser(r.Context(), app.SchemaName, email, googleID)
+	if errors.Is(err, errUserDeactivated) {
+		h.redirectOrError(w, r, frontendRedirect, errUserDeactivated.Error(), http.StatusForbidden)
+		return
+	}
 	if err != nil {
 		h.redirectOrError(w, r, frontendRedirect, "Failed to create user", http.StatusInternalServerError)
 		return
@@ -442,11 +450,15 @@ func (h *AppGoogleHandler) checkAllowedDomain(email string, app *registry.App) b
 func (h *AppGoogleHandler) findOrCreateAppUser(ctx context.Context, schema, email, googleID string) (string, string, error) {
 	// Check if user already exists by google_id
 	var userID, role string
+	var active bool
 	err := h.pool.QueryRow(ctx,
-		fmt.Sprintf(`SELECT id, role FROM %q."_auth_users" WHERE google_id = $1`, schema),
+		fmt.Sprintf(`SELECT id, role, active FROM %q."_auth_users" WHERE google_id = $1`, schema),
 		googleID,
-	).Scan(&userID, &role)
+	).Scan(&userID, &role, &active)
 	if err == nil {
+		if !active {
+			return "", "", errUserDeactivated
+		}
 		h.pool.Exec(ctx,
 			fmt.Sprintf(`UPDATE %q."_auth_users" SET last_sign_in_at = now() WHERE id = $1`, schema),
 			userID,
@@ -459,10 +471,13 @@ func (h *AppGoogleHandler) findOrCreateAppUser(ctx context.Context, schema, emai
 	}
 
 	err = h.pool.QueryRow(ctx,
-		fmt.Sprintf(`SELECT id, role FROM %q."_auth_users" WHERE email = $1`, schema),
+		fmt.Sprintf(`SELECT id, role, active FROM %q."_auth_users" WHERE email = $1`, schema),
 		email,
-	).Scan(&userID, &role)
+	).Scan(&userID, &role, &active)
 	if err == nil {
+		if !active {
+			return "", "", errUserDeactivated
+		}
 		_, err = h.pool.Exec(ctx,
 			fmt.Sprintf(`UPDATE %q."_auth_users" SET google_id = $1, last_sign_in_at = now() WHERE id = $2`, schema),
 			googleID, userID,

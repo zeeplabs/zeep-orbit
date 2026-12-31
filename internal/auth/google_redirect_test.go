@@ -266,3 +266,54 @@ func TestGoogleCallback_DeliversTokenToAllowedRedirect(t *testing.T) {
 		})
 	}
 }
+
+// A deactivated user must not get a token through Google, whether the
+// account is found by google_id or by email (first Google sign-in).
+func TestGoogleCallback_DeactivatedUserGetsNoToken(t *testing.T) {
+	const app = testSchema
+	const redirect = "https://app.example.com/auth/done"
+	for _, tc := range []struct {
+		name, email, sub string
+		linked           bool
+	}{
+		{"linked google_id", "inactive-linked@test.com", "g-inactive-linked", true},
+		{"email match only", "inactive-email@test.com", "g-inactive-email", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var googleID *string
+			if tc.linked {
+				googleID = &tc.sub
+			}
+			if _, err := testPool.Exec(context.Background(),
+				`INSERT INTO `+testSchema+`."_auth_users" (email, password_hash, google_id, active) VALUES ($1, '', $2, false)`,
+				tc.email, googleID,
+			); err != nil {
+				t.Fatalf("insert user: %v", err)
+			}
+
+			h, _, _ := newRedirectTestHandlerWithPool(t, app, []any{redirect}, testPool)
+			h.httpClient = &http.Client{Transport: googleTokenTransport{sub: tc.sub, email: tc.email}}
+			state, err := signState([]byte(redirectTestSecret), redirect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := serveGoogle(h, "/"+app+"/auth/google/callback?code=abc&state="+url.QueryEscape(state))
+
+			want := redirect + "#error=" + url.QueryEscape("account is deactivated")
+			if loc := rec.Header().Get("Location"); loc != want {
+				t.Fatalf("Location = %q, want %q", loc[:min(len(loc), 80)], want)
+			}
+
+			var touched bool
+			if err := testPool.QueryRow(context.Background(),
+				`SELECT last_sign_in_at IS NOT NULL OR google_id IS DISTINCT FROM $2 FROM `+testSchema+`."_auth_users" WHERE email = $1`,
+				tc.email, googleID,
+			).Scan(&touched); err != nil {
+				t.Fatalf("read user: %v", err)
+			}
+			if touched {
+				t.Fatal("deactivated user row was modified")
+			}
+		})
+	}
+}

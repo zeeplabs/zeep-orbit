@@ -240,11 +240,17 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var email, role string
+	var active bool
 	if err := h.pool.QueryRow(r.Context(),
-		fmt.Sprintf(`SELECT email, role FROM %q."_auth_users" WHERE id = $1`, schema),
+		fmt.Sprintf(`SELECT email, role, active FROM %q."_auth_users" WHERE id = $1`, schema),
 		userID,
-	).Scan(&email, &role); err != nil {
+	).Scan(&email, &role, &active); err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to query user")
+		return
+	}
+
+	if !active {
+		writeError(w, http.StatusForbidden, "account is deactivated")
 		return
 	}
 

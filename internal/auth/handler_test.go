@@ -364,6 +364,44 @@ func TestRefreshRotatesToken(t *testing.T) {
 	}
 }
 
+func TestRefreshDeactivatedUser403(t *testing.T) {
+	router := buildAuthRouter()
+	const email = "refresh-inactive@test.com"
+
+	post := func(path string, body map[string]any) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodPost, "/"+testApp+"/auth/"+path, jsonBody(body))
+		req.Header.Set("Content-Type", "application/json")
+		// Own source address: register and login are rate limited per IP
+		// across the whole package.
+		req.RemoteAddr = "192.0.2.77:1234"
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		return rec
+	}
+
+	post("register", map[string]any{"email": email, "password": "pass"})
+	login := post("login", map[string]any{"email": email, "password": "pass"})
+	refresh, ok := decodeJSON(t, login.Body)["refresh_token"].(string)
+	if !ok || refresh == "" {
+		t.Fatalf("login returned no refresh_token: %d", login.Code)
+	}
+
+	if _, err := testPool.Exec(context.Background(),
+		`UPDATE `+testSchema+`."_auth_users" SET active = false WHERE email = $1`, email,
+	); err != nil {
+		t.Fatalf("deactivate user: %v", err)
+	}
+
+	rec := post("refresh", map[string]any{"refresh_token": refresh})
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("expected 403, got %d: %s", rec.Code, rec.Body.String())
+	}
+	m := decodeJSON(t, rec.Body)
+	if m["token"] != nil || m["refresh_token"] != nil {
+		t.Fatal("deactivated user received new tokens")
+	}
+}
+
 func TestRefreshInvalidToken401(t *testing.T) {
 	router := buildAuthRouter()
 
