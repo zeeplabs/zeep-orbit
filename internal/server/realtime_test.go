@@ -213,6 +213,7 @@ func TestRealtimeMessagingThroughRouter(t *testing.T) {
 func TestRealtimeRevocationEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
+	aloneInDatabase(t)
 	const schema = "rtrevoke"
 	for _, sql := range []string{`DROP SCHEMA IF EXISTS rtrevoke CASCADE`, `CREATE SCHEMA rtrevoke`} {
 		if _, err := testPool.Exec(ctx, sql); err != nil {
@@ -229,6 +230,7 @@ func TestRealtimeRevocationEndToEnd(t *testing.T) {
 	app.Config.Auth.Providers.Email = true
 	reg.Register(app)
 
+	var stop func()
 	serve := func(sweep time.Duration) *httptest.Server {
 		s, err := New(reg, testPool, 0, WithRealtime(RealtimeConfig{Enabled: true, sweepInterval: sweep}))
 		if err != nil {
@@ -236,6 +238,9 @@ func TestRealtimeRevocationEndToEnd(t *testing.T) {
 		}
 		ts := httptest.NewServer(s.Router())
 		t.Cleanup(ts.Close)
+		// Only one instance may be alive, so each server has to leave.
+		stop = func() { s.runShutdownTasks(ctx) }
+		t.Cleanup(stop)
 		return ts
 	}
 	// No sweep here, so only the revocation calls can close anything.
@@ -314,10 +319,59 @@ func TestRealtimeRevocationEndToEnd(t *testing.T) {
 
 	// Changes made straight in the database are caught by the sweep.
 	token := login()
+	stop()
 	ts = serve(100 * time.Millisecond)
 	byHand := accepted(token)
 	if _, err := testPool.Exec(ctx, `UPDATE rtrevoke."_auth_users" SET active = false`); err != nil {
 		t.Fatal(err)
 	}
 	revoked("deactivated by hand", byHand)
+}
+
+// RT-03, RT-38: with the in-memory bus a second instance must not serve, and
+// one that leaves cleanly frees its place.
+func TestRealtimeSecondInstanceRefused(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	aloneInDatabase(t)
+	start := func() (*httptest.Server, func()) {
+		s, err := New(realtimeRegistry(), testPool, 0, WithRealtime(RealtimeConfig{Enabled: true}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := httptest.NewServer(s.Router())
+		t.Cleanup(ts.Close)
+		stop := func() { s.runShutdownTasks(ctx) }
+		t.Cleanup(stop)
+		return ts, stop
+	}
+	status := func(ts *httptest.Server) int {
+		resp, err := http.Get(ts.URL + "/rtapp/_realtime")
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	_, stopFirst := start()
+	second, stopSecond := start()
+	if got := status(second); got != http.StatusServiceUnavailable {
+		t.Fatalf("second instance: %d", got)
+	}
+	// Both leave; a new one is alone again.
+	stopSecond()
+	stopFirst()
+	third, _ := start()
+	if got := status(third); got == http.StatusServiceUnavailable {
+		t.Fatal("still refusing after the others left")
+	}
+}
+
+// aloneInDatabase forgets instances registered by other tests.
+func aloneInDatabase(t *testing.T) {
+	t.Helper()
+	if _, err := testPool.Exec(context.Background(), `DELETE FROM zeep_system.instances`); err != nil {
+		t.Fatal(err)
+	}
 }

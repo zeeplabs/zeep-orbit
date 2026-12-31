@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
@@ -46,6 +47,10 @@ type Session struct {
 
 	// Config returns the app's current realtime config, nil once it is gone.
 	Config func() *AppConfig
+	// Origin is the browser origin the connection came from, if any.
+	Origin string
+	// Stale reports that the app's signing secret changed since the connect.
+	Stale func() bool
 	// Reauthenticate validates a new token against the app's current secret.
 	Reauthenticate func(ctx context.Context, token string) (Identity, error)
 }
@@ -65,6 +70,8 @@ type Options struct {
 	// Serve runs an authenticated connection until it ends. It sends auth_ok
 	// once it accepts the connection.
 	Serve func(context.Context, *websocket.Conn, Session)
+	// Available reports whether this pod may take connections now.
+	Available func() bool
 
 	AuthTimeout time.Duration
 	// MaxPending and MaxPendingPerIP cap unauthenticated connections per pod.
@@ -133,6 +140,10 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "origin not allowed", http.StatusForbidden)
 		return
 	}
+	if h.Available != nil && !h.Available() {
+		http.Error(w, "realtime is unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	release, ok := h.pending.acquire(clientIP(r, h.TrustedProxyHops))
 	if !ok {
 		http.Error(w, "too many pending connections", http.StatusTooManyRequests)
@@ -185,7 +196,11 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	release()
 
-	s := Session{ConnectionID: newConnectionID(), App: app, Identity: *identity}
+	s := Session{ConnectionID: newConnectionID(), App: app, Identity: *identity, Origin: r.Header.Get("Origin")}
+	s.Stale = func() bool {
+		current, _, ok := h.App(app)
+		return ok && !bytes.Equal(current, secret)
+	}
 	s.Config = func() *AppConfig {
 		_, config, ok := h.App(app)
 		if !ok {

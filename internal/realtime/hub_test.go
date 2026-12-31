@@ -21,6 +21,8 @@ type hubFixture struct {
 	bus    *MemoryBus
 	hub    *Hub
 	config atomic.Pointer[AppConfig]
+	secret atomic.Pointer[string]
+	gone   atomic.Bool
 }
 
 func userID(id, sid, role string, ttl time.Duration) Identity {
@@ -48,6 +50,12 @@ func newHubFixture(t *testing.T, o HubOptions) *hubFixture {
 	t.Helper()
 	f := &hubFixture{t: t, bus: NewMemoryBus(64)}
 	f.setConfig(true, hubRules()...)
+	secret := "secret"
+	f.secret.Store(&secret)
+	// Tests that exercise reconciliation ask for it.
+	if o.ReconcileInterval == 0 {
+		o.ReconcileInterval = time.Hour
+	}
 	o.Bus, o.Presence = f.bus, NewMemoryPresence()
 	hub := NewHub(o)
 	t.Cleanup(hub.Close)
@@ -72,10 +80,11 @@ func newHubFixture(t *testing.T, o HubOptions) *hubFixture {
 		MaxMessageBytes: o.MaxMessageBytes,
 		AppName:         func(r *http.Request) string { return strings.Split(r.URL.Path, "/")[1] },
 		App: func(name string) ([]byte, *AppConfig, bool) {
-			return []byte("secret"), f.config.Load(), name == "app1" || name == "app2"
+			return []byte(*f.secret.Load()), f.config.Load(), (name == "app1" || name == "app2") && !f.gone.Load()
 		},
 		Authenticate: func(_ context.Context, _ []byte, token string) (Identity, error) { return tokens(token) },
 		Serve:        hub.Serve,
+		Available:    hub.Available,
 	})
 	f.srv = httptest.NewServer(handler)
 	t.Cleanup(f.srv.Close)
@@ -86,6 +95,8 @@ type client struct {
 	t  *testing.T
 	ws *websocket.Conn
 	id string
+	// listed holds the members each "joined" snapshot already had.
+	listed map[string]bool
 }
 
 func (f *hubFixture) connect(app, token string) *client {
@@ -141,6 +152,26 @@ func (c *client) next() frame {
 	}
 	_ = json.Unmarshal(header, &d)
 	f.Data, f.From = d.Data, d.From
+	// "joined" is answered before the other members' announcements leave the
+	// bus, so a join already in the snapshot may still arrive. As any client
+	// must, apply presence by connection_id and skip it.
+	switch {
+	case f.Type == TypeJoined && f.Presence != nil:
+		if c.listed == nil {
+			c.listed = map[string]bool{}
+		}
+		for _, m := range *f.Presence {
+			c.listed[f.Channel+" "+m.ConnectionID] = true
+		}
+	case f.Type == TypePresence && f.Member != nil:
+		key := f.Channel + " " + f.Member.ConnectionID
+		if f.Event == PresenceJoin && c.listed[key] {
+			return c.next()
+		}
+		if f.Event == PresenceLeave {
+			delete(c.listed, key)
+		}
+	}
 	return f
 }
 

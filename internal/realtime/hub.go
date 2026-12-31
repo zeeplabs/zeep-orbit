@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"maps"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -21,7 +20,11 @@ const (
 	defaultPodQueueBytes = 256 << 20
 	defaultPingInterval  = 25 * time.Second
 	defaultSweepInterval = 30 * time.Second
-	pingTimeout          = 10 * time.Second
+	// The config itself is reloaded by polling every 2s.
+	defaultReconcileInterval = time.Second
+	defaultHeartbeatInterval = 5 * time.Second
+	defaultDrainSpread       = 10 * time.Second
+	pingTimeout              = 10 * time.Second
 	// backendTimeout bounds one call to the bus or the presence store.
 	backendTimeout = 10 * time.Second
 	maxStateBytes  = 4096
@@ -44,6 +47,17 @@ type HubOptions struct {
 	// LiveTokens reports which app tokens are still active.
 	LiveTokens    func(ctx context.Context, app string, jtis []string) (map[string]bool, error)
 	SweepInterval time.Duration
+	// ReconcileInterval is how often open connections are checked against the
+	// current app config.
+	ReconcileInterval time.Duration
+	// Heartbeat registers this pod and returns how many are alive. Set it only
+	// with a bus that cannot reach other pods: more than one alive then stops
+	// realtime. Unregister removes the registration.
+	Heartbeat         func(ctx context.Context) (alive int, err error)
+	Unregister        func(ctx context.Context) error
+	HeartbeatInterval time.Duration
+	// DrainSpread is the window over which Drain closes connections.
+	DrainSpread time.Duration
 	// Logf must never be given payloads, tokens or channel names.
 	Logf func(format string, args ...any)
 }
@@ -55,6 +69,8 @@ type Hub struct {
 	HubOptions
 
 	queued    atomic.Int64
+	draining  atomic.Bool
+	crowded   atomic.Bool
 	done      chan struct{}
 	closeOnce sync.Once
 
@@ -89,13 +105,28 @@ func NewHub(o HubOptions) *Hub {
 	if o.SweepInterval <= 0 {
 		o.SweepInterval = defaultSweepInterval
 	}
+	if o.ReconcileInterval <= 0 {
+		o.ReconcileInterval = defaultReconcileInterval
+	}
+	if o.HeartbeatInterval <= 0 {
+		o.HeartbeatInterval = defaultHeartbeatInterval
+	}
+	if o.DrainSpread <= 0 {
+		o.DrainSpread = defaultDrainSpread
+	}
 	h := &Hub{HubOptions: o, done: make(chan struct{}), conns: map[*conn]struct{}{}, channels: map[topic]map[*conn]bool{}}
 	go h.dispatchLoop()
-	go h.sweepLoop()
+	go h.every(o.SweepInterval, h.sweep)
+	go h.every(o.ReconcileInterval, h.reconcile)
+	if o.Heartbeat != nil {
+		// Before the first connection, so a second pod never serves.
+		h.beat()
+		go h.every(o.HeartbeatInterval, h.beat)
+	}
 	return h
 }
 
-// Close stops the dispatcher and the sweep.
+// Close stops the dispatcher and the background loops.
 func (h *Hub) Close() { h.closeOnce.Do(func() { close(h.done) }) }
 
 // Serve runs an authenticated connection until it ends. It reads in series, so
@@ -118,22 +149,34 @@ func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 	}
 	h.mu.Lock()
 	h.conns[c] = struct{}{}
+	// Accepted by the handler just before Drain or a second pod showed up.
+	draining, crowded := h.draining.Load(), h.crowded.Load()
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
 		delete(h.conns, c)
 		h.mu.Unlock()
+		c.opMu.Lock()
 		c.expireAt(time.Time{})
 		c.release()
 		for name := range c.channels {
 			h.leaveChannel(c, name)
 		}
+		c.opMu.Unlock()
 		cancel()
 		_ = ws.CloseNow()
 		c.wg.Wait()
 	}()
+	c.opMu.Lock()
 	c.expireAt(s.ExpiresAt)
-	if h.admit(ctx, c) {
+	c.opMu.Unlock()
+	switch {
+	case draining:
+		c.shutdown(CloseRestart, "server restarting")
+	case crowded:
+		c.shutdown(CloseUnavailable, "unavailable")
+	}
+	if h.admit(ctx, c) && !c.isClosing() {
 		c.reply(authOK(c.id, s.ExpiresAt))
 	}
 
@@ -147,7 +190,9 @@ func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 		if c.isClosing() {
 			continue
 		}
+		c.opMu.Lock()
 		h.handle(ctx, c, typ == websocket.MessageBinary, frame)
+		c.opMu.Unlock()
 	}
 }
 
@@ -341,17 +386,7 @@ func (h *Hub) renew(ctx context.Context, c *conn, token string) {
 	c.expireAt(id.ExpiresAt)
 	c.reply(authOK(c.id, id.ExpiresAt))
 
-	for _, channel := range slices.Sorted(maps.Keys(c.channels)) {
-		t := topic{c.app, channel}
-		switch {
-		case !cfg.Policy.Allows(id.Principal, channel, ActionJoin):
-			h.leaveChannel(c, channel)
-		case !cfg.Policy.Allows(id.Principal, channel, ActionSubscribe) && h.unsubscribe(t, c):
-		default:
-			continue
-		}
-		c.reply(ServerMessage{Type: TypeError, Channel: channel, Code: CodeForbidden})
-	}
+	h.applyPolicy(c, cfg.Policy)
 }
 
 func (h *Hub) addLocal(ctx context.Context, t topic, c *conn, subscribe bool) error {

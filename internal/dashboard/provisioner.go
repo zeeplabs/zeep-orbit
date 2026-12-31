@@ -700,6 +700,13 @@ func provisionZeepSystemOnce(ctx context.Context, pool *db.Pool) error {
 			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_realtime_rules_app_id ON zeep_system.realtime_rules(app_id)`,
+		// Pods serving realtime, by heartbeat. Deliberately without a
+		// state_version trigger: it changes every few seconds.
+		`CREATE TABLE IF NOT EXISTS zeep_system.instances (
+			id        UUID        PRIMARY KEY,
+			bus       TEXT        NOT NULL,
+			last_seen TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
 		// Cross-replica state version (multi-replica-consistency). Every pod
 		// keeps apps, tables and system config in memory; each one polls this
 		// single row and reloads when `version` moves. Bumped by triggers, not

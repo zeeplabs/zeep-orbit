@@ -15,9 +15,9 @@ type outFrame struct {
 
 // conn is one authenticated connection of the hub.
 //
-// session, channels and expiry belong to the read loop. Other goroutines only
-// use app, id, userID, sid and tokenID, which never change, and send or
-// shutdown.
+// opMu guards session, channels, expiry and checked, which the read loop and
+// reconciliation both change. Without it, other goroutines only use app, id,
+// userID, sid and tokenID, which never change, and send or shutdown.
 type conn struct {
 	hub *Hub
 	ws  *websocket.Conn
@@ -28,6 +28,8 @@ type conn struct {
 	userID  string
 	tokenID string
 
+	opMu     sync.Mutex
+	checked  *AppConfig // the config the channels were last checked against
 	session  Session
 	channels map[string]Member
 	expiry   *time.Timer

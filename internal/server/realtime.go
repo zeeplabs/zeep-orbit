@@ -2,6 +2,8 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net/http"
@@ -38,7 +40,7 @@ func WithRealtime(cfg RealtimeConfig) Option {
 // newRealtimeHandler wires the realtime package, which cannot import the
 // registry or the token verification itself.
 //
-// close stops the hub; it is nil when realtime is off.
+// close drains and stops the hub; it is nil when realtime is off.
 func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Pool, logger *zap.Logger) realtimeParts {
 	var store tokenverify.AppTokens
 	if pool != nil {
@@ -46,9 +48,10 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 	}
 	logf := func(format string, args ...any) { logger.Sugar().Errorf(format, args...) }
 	var (
-		serve    func(context.Context, *websocket.Conn, realtime.Session)
-		closeHub func()
-		revoker  realtime.Revoker = realtime.NopRevoker{}
+		serve     func(context.Context, *websocket.Conn, realtime.Session)
+		closeHub  func(context.Context)
+		available func() bool
+		revoker   realtime.Revoker = realtime.NopRevoker{}
 	)
 	if cfg.Enabled {
 		// Single replica: the in-memory bus and presence.
@@ -72,12 +75,24 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 				return dashboard.LiveAppTokens(ctx, pool, name, jtis)
 			}
 		}
+		if pool != nil {
+			var id [16]byte
+			_, _ = rand.Read(id[:]) // never fails
+			instance := hex.EncodeToString(id[:])
+			options.Heartbeat = func(ctx context.Context) (int, error) {
+				return dashboard.HeartbeatRealtimeInstance(ctx, pool, instance, "memory")
+			}
+			options.Unregister = func(ctx context.Context) error {
+				return dashboard.RemoveRealtimeInstance(ctx, pool, instance)
+			}
+		}
 		hub := realtime.NewHub(options)
-		serve, revoker = hub.Serve, hub
-		closeHub = func() { hub.Close(); bus.Close() }
+		serve, revoker, available = hub.Serve, hub, hub.Available
+		closeHub = func(ctx context.Context) { hub.Drain(ctx); hub.Close(); bus.Close() }
 	}
 	handler := realtime.NewHandler(realtime.Options{
 		Serve:            serve,
+		Available:        available,
 		Enabled:          cfg.Enabled,
 		TrustedProxyHops: cfg.TrustedProxyHops,
 		MaxMessageBytes:  cfg.MaxMessageBytes,
@@ -115,7 +130,7 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 type realtimeParts struct {
 	handler http.Handler
 	revoker realtime.Revoker
-	close   func()
+	close   func(context.Context)
 }
 
 // realtimeBusBuffer is how many events may wait for the hub's dispatcher.

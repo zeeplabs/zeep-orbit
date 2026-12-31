@@ -136,7 +136,7 @@ func New(reg *registry.Registry, pool *db.Pool, port int, opts ...Option) (*Serv
 		handler: h,
 	}
 	if rt.close != nil {
-		s.OnShutdown(func(context.Context) error { rt.close(); return nil })
+		s.OnShutdown(func(ctx context.Context) error { rt.close(ctx); return nil })
 	}
 
 	return s, nil

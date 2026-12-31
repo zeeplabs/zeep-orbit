@@ -2,8 +2,6 @@ package realtime
 
 import (
 	"context"
-	"runtime/debug"
-	"time"
 )
 
 // Revoker disconnects what a revocation takes access from, on every pod.
@@ -134,27 +132,9 @@ func (h *Hub) dead(ctx context.Context, app string, conns []*conn) ([]*conn, err
 	return dead, nil
 }
 
-func (h *Hub) sweepLoop() {
-	t := time.NewTicker(h.SweepInterval)
-	defer t.Stop()
-	for {
-		select {
-		case <-h.done:
-			return
-		case <-t.C:
-			h.sweep()
-		}
-	}
-}
-
 // sweep closes connections whose session or token went away without a control
 // message. A failed query closes nothing.
 func (h *Hub) sweep() {
-	defer func() {
-		if p := recover(); p != nil {
-			h.Logf("realtime: sweep panic (%T)\n%s", p, debug.Stack())
-		}
-	}()
 	byApp := map[string][]*conn{}
 	h.mu.RLock()
 	for c := range h.conns {
