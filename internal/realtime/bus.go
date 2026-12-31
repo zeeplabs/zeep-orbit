@@ -9,11 +9,20 @@ import (
 // Envelope is a publish travelling between pods: the sender stamped by the
 // server, the target filter and the opaque payload.
 type Envelope struct {
+	// Presence is set on a presence change; the other fields are then unused.
+	Presence *PresenceEvent `json:"presence,omitempty"`
+
 	From    Sender  `json:"from"`
 	To      *Target `json:"to,omitempty"`
 	Self    bool    `json:"self,omitempty"`
 	Binary  bool    `json:"binary,omitempty"`
 	Payload []byte  `json:"payload"`
+}
+
+// PresenceEvent is a member joining, changing or leaving a channel.
+type PresenceEvent struct {
+	Event  string `json:"event"`
+	Member Member `json:"member"`
 }
 
 // ControlKind is what a control message asks every pod to do.

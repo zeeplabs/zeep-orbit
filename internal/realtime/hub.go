@@ -1,0 +1,467 @@
+package realtime
+
+import (
+	"context"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"maps"
+	"runtime/debug"
+	"slices"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+const (
+	defaultQueueMessages = 256
+	defaultQueueBytes    = 1 << 20
+	defaultPodQueueBytes = 256 << 20
+	defaultPingInterval  = 25 * time.Second
+	pingTimeout          = 10 * time.Second
+	// backendTimeout bounds one call to the bus or the presence store.
+	backendTimeout = 10 * time.Second
+	maxStateBytes  = 4096
+)
+
+// HubOptions configures a Hub. Zero limits get their defaults.
+type HubOptions struct {
+	Bus             Bus
+	Presence        Presence
+	MaxMessageBytes int
+	// QueueMessages and QueueBytes bound what waits for one connection,
+	// PodQueueBytes what waits for all of them.
+	QueueMessages int
+	QueueBytes    int
+	PodQueueBytes int64
+	PingInterval  time.Duration
+	// Logf must never be given payloads, tokens or channel names.
+	Logf func(format string, args ...any)
+}
+
+// Hub holds this pod's connections and the channels they joined. Every
+// delivery, presence included, goes through the bus, so one and many replicas
+// share one path.
+type Hub struct {
+	HubOptions
+
+	queued    atomic.Int64
+	done      chan struct{}
+	closeOnce sync.Once
+
+	mu sync.RWMutex
+	// channels holds the local members of each channel; the value is whether
+	// the member subscribed to its messages.
+	channels map[topic]map[*conn]bool
+}
+
+// NewHub starts a hub. Close it to stop its dispatcher.
+func NewHub(o HubOptions) *Hub {
+	if o.MaxMessageBytes <= 0 {
+		o.MaxMessageBytes = defaultMaxMessageBytes
+	}
+	if o.QueueMessages <= 0 {
+		o.QueueMessages = defaultQueueMessages
+	}
+	if o.QueueBytes <= 0 {
+		// Room for at least two of the largest messages.
+		o.QueueBytes = max(defaultQueueBytes, 2*(o.MaxMessageBytes+headerAllowance))
+	}
+	if o.PodQueueBytes <= 0 {
+		o.PodQueueBytes = defaultPodQueueBytes
+	}
+	if o.PingInterval <= 0 {
+		o.PingInterval = defaultPingInterval
+	}
+	if o.Logf == nil {
+		o.Logf = func(string, ...any) {}
+	}
+	h := &Hub{HubOptions: o, done: make(chan struct{}), channels: map[topic]map[*conn]bool{}}
+	go h.dispatchLoop()
+	return h
+}
+
+// Close stops the dispatcher.
+func (h *Hub) Close() { h.closeOnce.Do(func() { close(h.done) }) }
+
+// Serve runs an authenticated connection until it ends. It reads in series, so
+// one publisher's messages keep their order.
+func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
+	c := &conn{
+		hub: h, ws: ws, app: s.App, id: s.ConnectionID, sid: s.SessionID,
+		session: s, channels: map[string]Member{},
+		out: make(chan outFrame, h.QueueMessages),
+	}
+	ctx, cancel := context.WithCancel(ctx)
+	for _, loop := range []func(context.Context){c.writeLoop, c.pingLoop} {
+		c.wg.Add(1)
+		go func() {
+			defer c.wg.Done()
+			defer h.recoverConn(c)
+			loop(ctx)
+		}()
+	}
+	defer func() {
+		c.expireAt(time.Time{})
+		c.release()
+		for name := range c.channels {
+			h.leaveChannel(c, name)
+		}
+		cancel()
+		_ = ws.CloseNow()
+		c.wg.Wait()
+	}()
+	c.expireAt(s.ExpiresAt)
+
+	for {
+		typ, frame, err := ws.Read(ctx)
+		if err != nil {
+			return
+		}
+		h.handle(ctx, c, typ == websocket.MessageBinary, frame)
+	}
+}
+
+func (h *Hub) handle(ctx context.Context, c *conn, isBinary bool, frame []byte) {
+	m, err := DecodeClient(isBinary, frame, h.MaxMessageBytes)
+	if err != nil {
+		code := CodeInvalidMessage
+		if errors.Is(err, ErrPayloadTooLarge) {
+			code = CodePayloadTooLarge
+		}
+		c.reply(ServerMessage{Type: TypeError, Ref: peekRef(isBinary, frame), Code: code})
+		return
+	}
+	if m.Type == TypeAuth {
+		h.renew(ctx, c, m.Token)
+		return
+	}
+	cfg := c.session.Config()
+	if cfg == nil || !cfg.Enabled {
+		c.shutdown(CloseDisabled, "realtime disabled")
+		return
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, backendTimeout)
+	defer cancel()
+	switch m.Type {
+	case TypeJoin:
+		err = h.join(ctx, c, cfg.Policy, m)
+	case TypeLeave:
+		err = h.leave(c, m)
+	case TypePublish:
+		err = h.publish(ctx, c, cfg.Policy, m)
+	case TypePresenceUpdate:
+		err = h.updatePresence(ctx, c, cfg.Policy, m)
+	}
+
+	var refused refusal
+	switch {
+	case errors.As(err, &refused):
+		c.reply(ServerMessage{Type: TypeError, Ref: m.Ref, Code: string(refused)})
+	case err != nil:
+		// The bus or the presence store failed: the client has to resync.
+		h.Logf("realtime: app %s: %s: %v", c.app, m.Type, err)
+		c.shutdown(CloseUnavailable, "unavailable")
+	}
+}
+
+// refusal is a request answered with an error code; the connection stays.
+type refusal string
+
+func (r refusal) Error() string { return string(r) }
+
+func (h *Hub) join(ctx context.Context, c *conn, policy Policy, m ClientMessage) error {
+	p := c.session.Principal
+	if !policy.Allows(p, m.Channel, ActionJoin) || m.Subscribe && !policy.Allows(p, m.Channel, ActionSubscribe) {
+		return refusal(CodeForbidden)
+	}
+	if !ValidState(m.Presence, maxStateBytes) {
+		return refusal(CodePayloadTooLarge)
+	}
+	// Joining again changes the subscription and, if sent, the state.
+	member, rejoin := c.channels[m.Channel]
+	if !rejoin {
+		member = Member{ConnectionID: c.id, UserID: p.UserID, SessionID: c.sid, Principal: p.Kind}
+	}
+	if len(m.Presence) > 0 {
+		member.State = m.Presence
+	}
+
+	// Receive before reading the snapshot, so no change falls in between. A
+	// client may therefore see an event before "joined": it must apply
+	// presence by connection_id.
+	if err := h.addLocal(ctx, topic{c.app, m.Channel}, c, m.Subscribe); err != nil {
+		return err
+	}
+	c.channels[m.Channel] = member
+	snapshot, err := h.Presence.Join(ctx, c.app, m.Channel, member)
+	if err != nil {
+		return err
+	}
+	c.reply(ServerMessage{Type: TypeJoined, Ref: m.Ref, Channel: m.Channel, Presence: &snapshot})
+
+	event := PresenceJoin
+	if rejoin {
+		event = PresenceUpdate
+	}
+	return h.announce(ctx, c.app, m.Channel, event, member)
+}
+
+func (h *Hub) leave(c *conn, m ClientMessage) error {
+	if _, ok := c.channels[m.Channel]; !ok {
+		return refusal(CodeNotJoined)
+	}
+	h.leaveChannel(c, m.Channel)
+	c.reply(ServerMessage{Type: TypeAck, Ref: m.Ref})
+	return nil
+}
+
+// leaveChannel removes the connection from a channel and tells the others. It
+// runs on disconnect too, so it uses its own context and only logs failures.
+func (h *Hub) leaveChannel(c *conn, channel string) {
+	ctx, cancel := context.WithTimeout(context.Background(), backendTimeout)
+	defer cancel()
+	member := c.channels[channel]
+	delete(c.channels, channel)
+	err := h.removeLocal(ctx, topic{c.app, channel}, c)
+	_, was, leaveErr := h.Presence.Leave(ctx, c.app, channel, c.id)
+	if was {
+		err = errors.Join(err, h.announce(ctx, c.app, channel, PresenceLeave, member))
+	}
+	if err = errors.Join(err, leaveErr); err != nil {
+		h.Logf("realtime: app %s: leave: %v", c.app, err)
+	}
+}
+
+func (h *Hub) publish(ctx context.Context, c *conn, policy Policy, m ClientMessage) error {
+	if _, ok := c.channels[m.Channel]; !ok {
+		return refusal(CodeNotJoined)
+	}
+	p := c.session.Principal
+	if !policy.Allows(p, m.Channel, ActionPublish) {
+		return refusal(CodeForbidden)
+	}
+	if m.To != nil {
+		members, err := h.Presence.List(ctx, c.app, m.Channel)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(members, func(x Member) bool { return targets(m.To, x.ConnectionID, x.SessionID) }) {
+			return refusal(CodeTargetNotFound)
+		}
+	}
+	if err := h.Bus.Publish(ctx, c.app, m.Channel, Envelope{
+		// From the authenticated connection, never from the frame.
+		From: Sender{ConnectionID: c.id, SessionID: c.sid, UserID: p.UserID, Principal: p.Kind},
+		To:   m.To, Self: m.Self, Binary: m.Binary, Payload: m.Payload,
+	}); err != nil {
+		return err
+	}
+	c.reply(ServerMessage{Type: TypeAck, Ref: m.Ref})
+	return nil
+}
+
+func targets(to *Target, connectionID, sessionID string) bool {
+	if to.ConnectionID != "" {
+		return to.ConnectionID == connectionID
+	}
+	return to.SessionID != "" && to.SessionID == sessionID
+}
+
+func (h *Hub) updatePresence(ctx context.Context, c *conn, policy Policy, m ClientMessage) error {
+	member, ok := c.channels[m.Channel]
+	if !ok {
+		return refusal(CodeNotJoined)
+	}
+	if !policy.Allows(c.session.Principal, m.Channel, ActionJoin) {
+		return refusal(CodeForbidden)
+	}
+	if !ValidState(m.State, maxStateBytes) {
+		return refusal(CodePayloadTooLarge)
+	}
+	updated, ok, err := h.Presence.Update(ctx, c.app, m.Channel, c.id, m.State)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return refusal(CodeNotJoined)
+	}
+	member.State = m.State
+	c.channels[m.Channel] = member
+	c.reply(ServerMessage{Type: TypeAck, Ref: m.Ref})
+	return h.announce(ctx, c.app, m.Channel, PresenceUpdate, updated)
+}
+
+// renew accepts a new token of the same identity and applies what it now
+// allows. Anything else ends the connection.
+func (h *Hub) renew(ctx context.Context, c *conn, token string) {
+	id, err := c.session.Reauthenticate(ctx, token)
+	old := c.session.Identity
+	if err != nil || id.Principal.Kind != old.Principal.Kind || id.Principal.UserID != old.Principal.UserID ||
+		id.SessionID != old.SessionID || id.TokenID != old.TokenID {
+		c.shutdown(CloseUnauthenticated, "unauthorized")
+		return
+	}
+	cfg := c.session.Config()
+	if cfg == nil || !cfg.Enabled {
+		c.shutdown(CloseDisabled, "realtime disabled")
+		return
+	}
+	c.session.Identity = id
+	c.expireAt(id.ExpiresAt)
+	c.reply(ServerMessage{Type: TypeAuthOK, ConnectionID: c.id, ExpiresAt: unixOrZero(id.ExpiresAt)})
+
+	for _, channel := range slices.Sorted(maps.Keys(c.channels)) {
+		t := topic{c.app, channel}
+		switch {
+		case !cfg.Policy.Allows(id.Principal, channel, ActionJoin):
+			h.leaveChannel(c, channel)
+		case !cfg.Policy.Allows(id.Principal, channel, ActionSubscribe) && h.unsubscribe(t, c):
+		default:
+			continue
+		}
+		c.reply(ServerMessage{Type: TypeError, Channel: channel, Code: CodeForbidden})
+	}
+}
+
+func (h *Hub) addLocal(ctx context.Context, t topic, c *conn, subscribe bool) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.channels[t] == nil {
+		if err := h.Bus.Subscribe(ctx, t.appID, t.channel); err != nil {
+			return err
+		}
+		h.channels[t] = map[*conn]bool{}
+	}
+	h.channels[t][c] = subscribe
+	return nil
+}
+
+func (h *Hub) removeLocal(ctx context.Context, t topic, c *conn) error {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.channels[t], c)
+	if members, ok := h.channels[t]; ok && len(members) == 0 {
+		delete(h.channels, t)
+		return h.Bus.Unsubscribe(ctx, t.appID, t.channel)
+	}
+	return nil
+}
+
+// unsubscribe stops deliveries to a member, reporting whether it received any.
+func (h *Hub) unsubscribe(t topic, c *conn) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.channels[t][c] {
+		return false
+	}
+	h.channels[t][c] = false
+	return true
+}
+
+func (h *Hub) announce(ctx context.Context, app, channel, event string, m Member) error {
+	return h.Bus.Publish(ctx, app, channel, Envelope{Presence: &PresenceEvent{Event: event, Member: m}})
+}
+
+// dispatchLoop is the only consumer of the bus. It must not publish: with a
+// full queue that would deadlock. Sending to a connection never blocks.
+func (h *Hub) dispatchLoop() {
+	for {
+		select {
+		case <-h.done:
+			return
+		case e := <-h.Bus.Receive():
+			h.dispatch(e)
+		}
+	}
+}
+
+func (h *Hub) dispatch(e Event) {
+	defer func() {
+		if p := recover(); p != nil {
+			h.Logf("realtime: dispatch panic (%T)\n%s", p, debug.Stack())
+		}
+	}()
+	env := e.Envelope
+	if env == nil {
+		return // control messages: revocation
+	}
+
+	var to []*conn
+	h.mu.RLock()
+	for c, subscribed := range h.channels[topic{e.AppID, e.Channel}] {
+		switch {
+		case env.Presence != nil:
+			if c.id == env.Presence.Member.ConnectionID {
+				continue
+			}
+		case !subscribed,
+			c.id == env.From.ConnectionID && !env.Self,
+			env.To != nil && !targets(env.To, c.id, c.sid):
+			continue
+		}
+		to = append(to, c)
+	}
+	h.mu.RUnlock()
+	if len(to) == 0 {
+		return
+	}
+
+	typ, frame, err := encodeEvent(e.Channel, env)
+	if err != nil {
+		h.Logf("realtime: app %s: encode: %v", e.AppID, err)
+		return
+	}
+	for _, c := range to {
+		c.send(typ, frame)
+	}
+}
+
+func encodeEvent(channel string, env *Envelope) (websocket.MessageType, []byte, error) {
+	if env.Presence != nil {
+		frame, err := json.Marshal(ServerMessage{Type: TypePresence, Channel: channel, Event: env.Presence.Event, Member: &env.Presence.Member})
+		return websocket.MessageText, frame, err
+	}
+	isBinary, frame, err := EncodeDelivery(channel, env.From, env.Payload, env.Binary)
+	if isBinary {
+		return websocket.MessageBinary, frame, err
+	}
+	return websocket.MessageText, frame, err
+}
+
+func (h *Hub) recoverConn(c *conn) {
+	if p := recover(); p != nil {
+		h.Logf("realtime: panic (%T) in app %s\n%s", p, c.app, debug.Stack())
+		c.shutdown(int(websocket.StatusInternalError), "internal error")
+	}
+}
+
+func (c *conn) reply(m ServerMessage) {
+	frame, err := json.Marshal(m)
+	if err != nil {
+		c.hub.Logf("realtime: app %s: encode reply: %v", c.app, err)
+		return
+	}
+	c.send(websocket.MessageText, frame)
+}
+
+// peekRef recovers the ref of a frame that was refused, so the client can
+// match the error to its request.
+func peekRef(isBinary bool, frame []byte) string {
+	if isBinary {
+		if len(frame) < 2 || int(binary.BigEndian.Uint16(frame)) > len(frame)-2 {
+			return ""
+		}
+		frame = frame[2 : 2+int(binary.BigEndian.Uint16(frame))]
+	}
+	var m struct {
+		Ref string `json:"ref"`
+	}
+	if json.Unmarshal(frame, &m) != nil || len(m.Ref) > maxRefLen {
+		return ""
+	}
+	return m.Ref
+}

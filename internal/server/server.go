@@ -120,7 +120,8 @@ func New(reg *registry.Registry, pool *db.Pool, port int, opts ...Option) (*Serv
 	builderCfg.Dashboard = dashH
 	builderH := dashboard.NewBuilderHandler(pool, builderCfg)
 	r := newRouter(reg, h, pool, logger, dashH, githubConfigH, githubTemplatesH, frontendAppsH, deployProviderH, builderH)
-	r.Method(http.MethodGet, "/{app}/_realtime", newRealtimeHandler(o.realtime, reg, pool, logger))
+	realtimeH, closeRealtime := newRealtimeHandler(o.realtime, reg, pool, logger)
+	r.Method(http.MethodGet, "/{app}/_realtime", realtimeH)
 
 	s := &Server{
 		httpServer: &http.Server{
@@ -133,6 +134,9 @@ func New(reg *registry.Registry, pool *db.Pool, port int, opts ...Option) (*Serv
 		reg:     reg,
 		logger:  logger,
 		handler: h,
+	}
+	if closeRealtime != nil {
+		s.OnShutdown(func(context.Context) error { closeRealtime(); return nil })
 	}
 
 	return s, nil

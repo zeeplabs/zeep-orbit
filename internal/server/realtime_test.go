@@ -148,3 +148,61 @@ func TestRealtimeConfigFromEnv(t *testing.T) {
 		}
 	}
 }
+
+// Two clients of the same app exchange a message through the real server.
+func TestRealtimeMessagingThroughRouter(t *testing.T) {
+	reg := realtimeRegistry()
+	policy, err := realtime.CompileRules([]realtime.Rule{{
+		Pattern: "lobby", Public: true,
+		Actions: []realtime.Action{realtime.ActionJoin, realtime.ActionPublish, realtime.ActionSubscribe},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	app, _ := reg.Get("rtapp")
+	app.Realtime.Policy = policy
+	s, err := New(reg, nil, 0, WithRealtime(RealtimeConfig{Enabled: true}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Router())
+	t.Cleanup(ts.Close)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	readUntil := func(c *websocket.Conn, want string) string {
+		t.Helper()
+		for {
+			_, data, err := c.Read(ctx)
+			if err != nil {
+				t.Fatalf("waiting for %s: %v", want, err)
+			}
+			if strings.Contains(string(data), `"type":"`+want+`"`) {
+				return string(data)
+			}
+		}
+	}
+	var clients []*websocket.Conn
+	for _, user := range []string{"u1", "u2"} {
+		token, err := auth.IssueSessionJWT([]byte(realtimeSecret), user, user+"@b.co", "rtapp", "member", "s-"+user)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, _, err := realtimeDial(t, ts.URL+"/rtapp/_realtime", token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Write(ctx, websocket.MessageText, []byte(`{"type":"join","channel":"lobby","subscribe":true}`)); err != nil {
+			t.Fatal(err)
+		}
+		readUntil(c, "joined")
+		clients = append(clients, c)
+	}
+
+	if err := clients[0].Write(ctx, websocket.MessageText, []byte(`{"type":"publish","channel":"lobby","data":"hello"}`)); err != nil {
+		t.Fatal(err)
+	}
+	if got := readUntil(clients[1], "message"); !strings.Contains(got, `"data":"hello"`) || !strings.Contains(got, `"user_id":"u1"`) {
+		t.Fatalf("message = %s", got)
+	}
+}

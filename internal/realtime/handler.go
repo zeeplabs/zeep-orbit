@@ -43,6 +43,11 @@ type Session struct {
 	ConnectionID string
 	App          string
 	Identity
+
+	// Config returns the app's current realtime config, nil once it is gone.
+	Config func() *AppConfig
+	// Reauthenticate validates a new token against the app's current secret.
+	Reauthenticate func(ctx context.Context, token string) (Identity, error)
 }
 
 // Options configures the handler. The functions are injected because this
@@ -177,6 +182,20 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	release()
 
 	s := Session{ConnectionID: newConnectionID(), App: app, Identity: *identity}
+	s.Config = func() *AppConfig {
+		_, config, ok := h.App(app)
+		if !ok {
+			return nil
+		}
+		return config
+	}
+	s.Reauthenticate = func(ctx context.Context, token string) (Identity, error) {
+		secret, _, ok := h.App(app)
+		if !ok {
+			return Identity{}, ErrInvalidMessage
+		}
+		return h.identify(ctx, secret, token)
+	}
 	ok = writeMessage(ctx, c, ServerMessage{Type: TypeAuthOK, ConnectionID: s.ConnectionID, ExpiresAt: unixOrZero(s.ExpiresAt)}) == nil
 	if ok {
 		h.Serve(ctx, c, s)

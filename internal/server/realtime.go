@@ -8,6 +8,7 @@ import (
 	"os"
 	"strconv"
 
+	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
 
@@ -31,12 +32,32 @@ func WithRealtime(cfg RealtimeConfig) Option {
 
 // newRealtimeHandler wires the realtime package, which cannot import the
 // registry or the token verification itself.
-func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Pool, logger *zap.Logger) http.Handler {
+//
+// The returned close stops the hub; it is nil when realtime is off.
+func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Pool, logger *zap.Logger) (http.Handler, func()) {
 	var store tokenverify.AppTokens
 	if pool != nil {
 		store = appTokenStore{pool}
 	}
+	logf := func(format string, args ...any) { logger.Sugar().Errorf(format, args...) }
+	var (
+		serve    func(context.Context, *websocket.Conn, realtime.Session)
+		closeHub func()
+	)
+	if cfg.Enabled {
+		// Single replica: the in-memory bus and presence.
+		bus := realtime.NewMemoryBus(realtimeBusBuffer)
+		hub := realtime.NewHub(realtime.HubOptions{
+			Bus:             bus,
+			Presence:        realtime.NewMemoryPresence(),
+			MaxMessageBytes: cfg.MaxMessageBytes,
+			Logf:            logf,
+		})
+		serve = hub.Serve
+		closeHub = func() { hub.Close(); bus.Close() }
+	}
 	return realtime.NewHandler(realtime.Options{
+		Serve:            serve,
 		Enabled:          cfg.Enabled,
 		TrustedProxyHops: cfg.TrustedProxyHops,
 		MaxMessageBytes:  cfg.MaxMessageBytes,
@@ -66,9 +87,12 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 			}
 			return id, nil
 		},
-		Logf: func(format string, args ...any) { logger.Sugar().Errorf(format, args...) },
-	})
+		Logf: logf,
+	}), closeHub
 }
+
+// realtimeBusBuffer is how many events may wait for the hub's dispatcher.
+const realtimeBusBuffer = 1024
 
 // maxRealtimeMessageBytes bounds REALTIME_MAX_MESSAGE_BYTES: every subscriber
 // of a channel buffers the whole message.

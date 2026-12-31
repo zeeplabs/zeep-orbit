@@ -95,6 +95,7 @@ const (
 	CodeForbidden       = "forbidden"
 	CodeNotJoined       = "not_joined"
 	CodeQuotaExceeded   = "quota_exceeded"
+	CodeTargetNotFound  = "target_not_found"
 )
 
 // Close codes. Clients decide from them whether to reconnect.

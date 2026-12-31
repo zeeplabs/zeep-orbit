@@ -258,7 +258,10 @@ func TestHandlerFrameTooLarge(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	send(t, c, `{"type":"auth","token":"`+strings.Repeat("x", 20000)+`"}`)
+	// The write may fail: the server can close before taking the whole frame.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_ = c.Write(ctx, websocket.MessageText, []byte(`{"type":"auth","token":"`+strings.Repeat("x", 20000)+`"}`))
 	if _, code := readServer(t, c); int(code) != CloseFrameTooLarge {
 		t.Fatalf("close %d", code)
 	}
