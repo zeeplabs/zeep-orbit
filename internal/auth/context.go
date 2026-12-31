@@ -12,6 +12,8 @@ type AuthUser struct {
 	Email string
 	App   string
 	Role  string
+	// SessionID is the token's sid claim; empty when it has none.
+	SessionID string
 }
 
 // WithUser returns a new context with the authenticated user injected.

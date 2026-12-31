@@ -313,6 +313,8 @@ Cada app suporta provedores de login configuráveis:
 | Email    | `POST /{app}/auth/login`       | Login com email + senha         |
 | Google   | `GET /{app}/auth/google/login` | Entrar com Google               |
 | Todos    | `GET /{app}/auth/providers`    | Listar provedores ativos        |
+| Todos    | `GET /{app}/auth/sessions`     | Listar suas sessões             |
+| Todos    | `DELETE /{app}/auth/sessions/{id}` | Revogar uma sessão              |
 
 Após autenticação, você recebe um token JWT assinado com o segredo do app.
 

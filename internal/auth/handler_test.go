@@ -66,7 +66,9 @@ func TestMain(m *testing.M) {
 			"user_id"       UUID        NOT NULL REFERENCES ` + testSchema + `."_auth_users"("id") ON DELETE CASCADE,
 			"refresh_token" TEXT        NOT NULL UNIQUE,
 			"expires_at"    TIMESTAMPTZ NOT NULL,
-			"created_at"    TIMESTAMPTZ NOT NULL DEFAULT now()
+			"created_at"    TIMESTAMPTZ NOT NULL DEFAULT now(),
+			"name"          TEXT,
+			"last_used_at"  TIMESTAMPTZ
 		)`,
 	}
 	for _, sql := range setup {
@@ -132,9 +134,10 @@ func authJWTMiddleware() func(http.Handler) http.Handler {
 				return
 			}
 			ctx := WithUser(r.Context(), &AuthUser{
-				ID:    claims.Subject,
-				Email: claims.Email,
-				App:   claims.App,
+				ID:        claims.Subject,
+				Email:     claims.Email,
+				App:       claims.App,
+				SessionID: claims.SessionID,
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

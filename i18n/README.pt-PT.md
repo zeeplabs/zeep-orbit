@@ -313,6 +313,8 @@ Cada aplicação suporta fornecedores de login configuráveis:
 | Email      | `POST /{app}/auth/login`       | Login com email + palavra-passe     |
 | Google     | `GET /{app}/auth/google/login` | Início de sessão com Google         |
 | Todos      | `GET /{app}/auth/providers`    | Lista de fornecedores ativos        |
+| Todos      | `GET /{app}/auth/sessions`     | Listar as suas sessões              |
+| Todos      | `DELETE /{app}/auth/sessions/{id}` | Revogar uma sessão                  |
 
 Após a autenticação, recebe um token JWT assinado com o secret da aplicação.
 

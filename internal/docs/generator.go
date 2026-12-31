@@ -489,12 +489,6 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 	base := fmt.Sprintf("/%s/auth", appName)
 	noSec := []map[string][]string{}
 
-	tokenResp := schemaOrRef{
-		Type: "object",
-		Properties: map[string]schemaOrRef{
-			"token": {Type: "string"},
-		},
-	}
 	tokenWithRefresh := schemaOrRef{
 		Type: "object",
 		Properties: map[string]schemaOrRef{
@@ -517,7 +511,7 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 			Required: []string{"email", "password"},
 		})},
 		Responses: map[string]response{
-			"201": {Description: "Created", Content: jsonContent(tokenResp)},
+			"201": {Description: "Created", Content: jsonContent(tokenWithRefresh)},
 			"400": {Description: "Bad Request"}, "409": {Description: "Conflict"},
 		},
 	}}
@@ -539,9 +533,27 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 		},
 	}}
 
+	addEndUserPaths(spec, appName, security)
+}
+
+// addEndUserPaths documents the routes that act on the signed-in end user
+// (POST /refresh, POST /logout, GET/PATCH /me). They exist for every app with end-user
+// sign-in — email/password or Google — so addAuthPaths calls this and the
+// generator also calls it for Google-only apps.
+func addEndUserPaths(spec *Spec, appName string, security []map[string][]string) {
+	base := fmt.Sprintf("/%s/auth", appName)
+
+	tokenWithRefresh := schemaOrRef{
+		Type: "object",
+		Properties: map[string]schemaOrRef{
+			"token":         {Type: "string"},
+			"refresh_token": {Type: "string"},
+		},
+	}
+
 	spec.Paths[base+"/refresh"] = pathItem{Post: &operation{
 		Tags: []string{appName}, Summary: "Refresh token", OperationID: "auth_refresh_" + appName,
-		Security: noSec,
+		Security: []map[string][]string{},
 		RequestBody: &requestBody{Required: true, Content: jsonContent(schemaOrRef{
 			Type: "object",
 			Properties: map[string]schemaOrRef{
@@ -555,15 +567,6 @@ func addAuthPaths(spec *Spec, appName string, security []map[string][]string) {
 		},
 	}}
 
-	addEndUserPaths(spec, appName, security)
-}
-
-// addEndUserPaths documents the routes that act on the signed-in end user
-// (POST /logout, GET/PATCH /me). They exist for every app with end-user
-// sign-in — email/password or Google — so addAuthPaths calls this and the
-// generator also calls it for Google-only apps.
-func addEndUserPaths(spec *Spec, appName string, security []map[string][]string) {
-	base := fmt.Sprintf("/%s/auth", appName)
 	userSchema := schemaOrRef{
 		Type: "object",
 		Properties: map[string]schemaOrRef{
@@ -579,6 +582,39 @@ func addEndUserPaths(spec *Spec, appName string, security []map[string][]string)
 			"updated_at": {Type: "string", Format: "date-time"},
 		},
 	}
+
+	sessionSchema := schemaOrRef{
+		Type: "object",
+		Properties: map[string]schemaOrRef{
+			"id":           {Type: "string", Format: "uuid"},
+			"name":         {Type: "string"},
+			"created_at":   {Type: "string", Format: "date-time"},
+			"last_used_at": {Type: "string", Format: "date-time"},
+			"expires_at":   {Type: "string", Format: "date-time"},
+			"current":      {Type: "boolean"},
+		},
+	}
+	spec.Paths[base+"/sessions"] = pathItem{Get: &operation{
+		Tags: []string{appName}, Summary: "List the current user's sessions", OperationID: "auth_sessions_list_" + appName,
+		Security: security,
+		Responses: map[string]response{
+			"200": {Description: "OK", Content: jsonContent(schemaOrRef{
+				Type:       "object",
+				Properties: map[string]schemaOrRef{"sessions": {Type: "array", Items: &sessionSchema}},
+			})},
+			"401": {Description: "Unauthorized"},
+		},
+	}}
+	spec.Paths[base+"/sessions/{sessionId}"] = pathItem{Delete: &operation{
+		Tags: []string{appName}, Summary: "Revoke one session", OperationID: "auth_sessions_revoke_" + appName,
+		Security:   security,
+		Parameters: []parameter{{Name: "sessionId", In: "path", Required: true, Schema: schemaOrRef{Type: "string", Format: "uuid"}}},
+		Responses: map[string]response{
+			"204": {Description: "No Content"},
+			"401": {Description: "Unauthorized"},
+			"404": {Description: "Not Found"},
+		},
+	}}
 
 	spec.Paths[base+"/logout"] = pathItem{Post: &operation{
 		Tags:        []string{appName},
@@ -694,7 +730,7 @@ func addGoogleAuthPaths(spec *Spec, appName string) {
 			{
 				Name:        "redirect",
 				In:          "query",
-				Description: "Where to send the JWT after sign-in (as `#token=...`). Must match an entry of the app's Google redirect allowlist (Dashboard → App → Login → Allowed redirect URLs); an empty allowlist rejects every value. Omit it to receive the token as JSON from the callback.",
+				Description: "Where to send the tokens after sign-in (as `#token=...&refresh_token=...`). Must match an entry of the app's Google redirect allowlist (Dashboard → App → Login → Allowed redirect URLs); an empty allowlist rejects every value. Omit it to receive the tokens as JSON from the callback.",
 				Schema:      schemaOrRef{Type: "string"},
 			},
 		},
@@ -707,7 +743,7 @@ func addGoogleAuthPaths(spec *Spec, appName string) {
 
 	spec.Paths[base+"/google/callback"] = pathItem{Get: &operation{
 		Tags:        []string{appName},
-		Summary:     "Google OAuth callback. Redirects to the caller's `redirect` URL with the JWT in the fragment (`#token=...`), or `#error=...` on failure. The `redirect` is checked again against the app's current redirect allowlist; if it is no longer allowed, answers 400 without redirecting and without issuing a token. If no `redirect` was passed to /google/login, returns the token as JSON instead.",
+		Summary:     "Google OAuth callback. Redirects to the caller's `redirect` URL with the JWT and refresh token in the fragment (`#token=...&refresh_token=...`), or `#error=...` on failure. The `redirect` is checked again against the app's current redirect allowlist; if it is no longer allowed, answers 400 without redirecting and without issuing a token. If no `redirect` was passed to /google/login, returns `token` and `refresh_token` as JSON instead.",
 		OperationID: "auth_google_callback_" + appName,
 		Security:    noSec,
 		Parameters: []parameter{

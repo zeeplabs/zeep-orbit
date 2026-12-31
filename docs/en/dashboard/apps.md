@@ -18,7 +18,7 @@ The app is provisioned instantly: schema created in PostgreSQL, tables created, 
 
 ## Google sign-in: allowed redirect URLs
 
-`GET /{app}/auth/google/login?redirect=<url>` sends the user's JWT to `<url>` (as `#token=...`) after they sign in. Orbit only does this for URLs listed in **Login → Google → Allowed redirect URLs**. Any other value is refused with `400 redirect URL not allowed`, before the user is sent to Google. An empty list refuses every `redirect`. Without `redirect`, the callback returns the token as JSON.
+`GET /{app}/auth/google/login?redirect=<url>` sends the user's JWT and refresh token to `<url>` (as `#token=...&refresh_token=...`, read it as query parameters) after they sign in. Orbit only does this for URLs listed in **Login → Google → Allowed redirect URLs**. Any other value is refused with `400 redirect URL not allowed`, before the user is sent to Google. An empty list refuses every `redirect`. Without `redirect`, the callback returns `token` and `refresh_token` as JSON. Renew with `POST /{app}/auth/refresh`.
 
 The check runs again on the callback, so removing an entry also stops logins already in progress (with several replicas, once each has reloaded the app config, within a few seconds).
 

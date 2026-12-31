@@ -20,16 +20,26 @@ type Claims struct {
 	// app's JWT secret, so ParseJWT accepts either; use ParseUserJWT where
 	// the token must identify an end user.
 	TokenType string `json:"token_type,omitempty"`
+	// SessionID is the _auth_sessions row behind this token. Empty on app
+	// tokens and on end-user tokens that have no session.
+	SessionID string `json:"sid,omitempty"`
 	jwtlib.RegisteredClaims
 }
 
 // IssueJWT signs and returns a new HS256 JWT for the given user.
 func IssueJWT(secret []byte, userID, email, appName, role string) (string, error) {
+	return IssueSessionJWT(secret, userID, email, appName, role, "")
+}
+
+// IssueSessionJWT is IssueJWT for a token bound to a login session, so the
+// session can be identified (and revoked) from the token.
+func IssueSessionJWT(secret []byte, userID, email, appName, role, sessionID string) (string, error) {
 	now := time.Now()
 	c := Claims{
-		Email: email,
-		App:   appName,
-		Role:  role,
+		Email:     email,
+		App:       appName,
+		Role:      role,
+		SessionID: sessionID,
 		RegisteredClaims: jwtlib.RegisteredClaims{
 			Subject:   userID,
 			IssuedAt:  jwtlib.NewNumericDate(now),

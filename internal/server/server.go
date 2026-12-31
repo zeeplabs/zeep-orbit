@@ -358,6 +358,8 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 		r.With(dashboard.RequireAuth(pool)).Put("/api/apps/{id}/users/{userId}", dashH.UpdateAppUser)
 		r.With(dashboard.RequireAuth(pool)).Put("/api/apps/{id}/roles", dashH.UpdateAppEnduserRoles)
 		r.With(dashboard.RequireAuth(pool)).Post("/api/apps/{id}/users/{userId}/reset-sessions", dashH.ResetAppUserSessions)
+		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/users/{userId}/sessions", dashH.ListAppUserSessions)
+		r.With(dashboard.RequireAuth(pool)).Delete("/api/apps/{id}/users/{userId}/sessions/{sessionId}", dashH.RevokeAppUserSession)
 		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Get("/api/apps/{id}/ai/edit-chat", dashH.GetEditChatSession)
 		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Post("/api/apps/{id}/ai/edit-chat", dashH.EditChatTurn)
 		r.With(dashboard.RequireAuth(pool), aiChatLimiterMW).Post("/api/apps/{id}/ai/edit-chat/{session_id}/confirm", dashH.EditChatConfirm)
@@ -532,6 +534,8 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 		// PUT is an alias of PATCH: every SDK client (Go, Python, TypeScript,
 		// Rust, Java, PHP) sends PUT for updateMe, which used to answer 405.
 		r.With(AuthJWTMiddleware(reg)).Put("/me", ah.UpdateMe)
+		r.With(AuthJWTMiddleware(reg)).Get("/sessions", ah.ListSessions)
+		r.With(AuthJWTMiddleware(reg)).Delete("/sessions/{sessionId}", ah.RevokeSession)
 		r.With(ah.RateLimit).Post("/token/refresh", ah.TokenRefresh)
 		r.Get("/google/login", appGoogleH.Login)
 		r.Get("/google/callback", appGoogleH.Callback)

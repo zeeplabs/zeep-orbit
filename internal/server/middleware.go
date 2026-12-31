@@ -53,9 +53,10 @@ func AuthJWTMiddleware(reg *registry.Registry) func(http.Handler) http.Handler {
 			}
 
 			ctx := auth.WithUser(r.Context(), &auth.AuthUser{
-				ID:    claims.Subject,
-				Email: claims.Email,
-				App:   claims.App,
+				ID:        claims.Subject,
+				Email:     claims.Email,
+				App:       claims.App,
+				SessionID: claims.SessionID,
 			})
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})

@@ -315,6 +315,8 @@ Each app supports configurable login providers:
 | Email    | `POST /{app}/auth/login`       | Login with email + password    |
 | Google   | `GET /{app}/auth/google/login` | Sign in with Google            |
 | All      | `GET /{app}/auth/providers`    | List enabled providers         |
+| All      | `GET /{app}/auth/sessions`     | List your sessions             |
+| All      | `DELETE /{app}/auth/sessions/{id}` | Revoke one session             |
 
 After authentication, you receive a JWT token signed with the app's secret.
 

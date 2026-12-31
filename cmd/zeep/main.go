@@ -136,6 +136,11 @@ func cmdServe() *cobra.Command {
 			for _, err := range provisioner.New(pool).BackfillEnduserGrants(context.Background(), schemaNames) {
 				fmt.Fprintf(os.Stderr, "WARNING: %v\n", err)
 			}
+			// Adds the session name and last-use columns to apps whose auth
+			// tables predate them. Sign-in does not depend on it.
+			for _, err := range provisioner.New(pool).BackfillAuthSessionColumns(context.Background(), schemaNames) {
+				fmt.Fprintf(os.Stderr, "WARNING: %v\n", err)
+			}
 
 			go func() {
 				runPurge := func() {
