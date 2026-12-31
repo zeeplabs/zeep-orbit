@@ -677,6 +677,9 @@ En producción, fija `image.tag` o `image.digest` en tu `values.yaml` en vez de 
 | `BRAND_THEME`                 | No        | Tema por defecto (azure, emerald, ruby, amber, orange) |
 | `BRAND_COMPANY_NAME`          | No        | Nombre de la empresa para white-label                 |
 | `LOG_LEVEL`                   | No        | Define `debug` para output de desarrollo              |
+| `REALTIME_ENABLED` | No | Activa los canales Realtime en la instalación (por defecto: `false`); en desarrollo, todavía no utilizable |
+| `REALTIME_TRUSTED_PROXY_HOPS` | No | Número de proxies inversos de confianza que añaden `X-Forwarded-For`, para identificar clientes Realtime (por defecto: `0`) |
+| `REALTIME_MAX_MESSAGE_BYTES` | No | Mayor payload de mensaje Realtime, de 1 a 1048576 (por defecto: `65536`) |
 | `DASHBOARD_LOG_BUFFER_SIZE`   | No        | Tamaño del ring buffer del visor de logs (default: 2000) |
 | `DB_MAX_CONNS`                | No        | Máximo de conexiones Postgres por pod (default: 10). Cada pod abre además 1 para el readiness probe y hasta 4 para la deduplicación de webhooks: mantén réplicas × (este valor + 5) por debajo del `max_connections` del servidor; un valor inválido detiene el arranque |
 | `ORBIT_PUBLIC_URL`            | No        | URL base visible externamente (ej: `https://orbit.example.com`) para el documento de metadatos OAuth 2.1 (`/.well-known/oauth-authorization-server`). Sin ella, la URL se deriva de los encabezados `Host`/`X-Forwarded-Proto` de la petición — configúrala cuando Orbit no esté detrás de un proxy que valide esos encabezados, para que un cliente MCP no pueda ser dirigido a un endpoint de token falsificado. |

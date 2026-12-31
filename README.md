@@ -678,6 +678,9 @@ on `latest` — that way `helm upgrade` alone triggers the rollout as expected.
 | `BRAND_THEME`                | No       | Default theme (azure, emerald, ruby, amber, orange) |
 | `BRAND_COMPANY_NAME`         | No       | Company name for white-label                        |
 | `LOG_LEVEL`                  | No       | Set `debug` for development output                  |
+| `REALTIME_ENABLED` | No | Turns Realtime channels on for the installation (default: `false`); the channel API is under development and not yet usable |
+| `REALTIME_TRUSTED_PROXY_HOPS` | No | Number of trusted reverse proxies appending to `X-Forwarded-For`, used to identify Realtime clients (default: `0`) |
+| `REALTIME_MAX_MESSAGE_BYTES` | No | Largest Realtime message payload, 1 to 1048576 (default: `65536`) |
 | `DASHBOARD_LOG_BUFFER_SIZE`  | No       | Ring buffer size for log viewer (default: 2000)     |
 | `DB_MAX_CONNS`               | No       | Max Postgres connections per pod (default: 10). Each pod also opens 1 for the readiness probe and up to 4 for webhook deduplication: keep replicas × (this value + 5) under the server's `max_connections`; an invalid value stops boot |
 | `ORBIT_PUBLIC_URL`           | No       | Externally-visible base URL (e.g. `https://orbit.example.com`) for the OAuth 2.1 metadata document (`/.well-known/oauth-authorization-server`). Without it, the URL is derived from the request's `Host`/`X-Forwarded-Proto` headers — set this when Orbit isn't behind a proxy that validates those headers, so an MCP client can't be pointed at a spoofed token endpoint. |

@@ -70,7 +70,8 @@ type Server struct {
 type Option func(*serverOptions)
 
 type serverOptions struct {
-	builder dashboard.BuilderHandlerConfig
+	builder  dashboard.BuilderHandlerConfig
+	realtime RealtimeConfig
 }
 
 // WithBuilder wires the AI Frontend Builder (ai-frontend-builder T30). cfg
@@ -119,6 +120,7 @@ func New(reg *registry.Registry, pool *db.Pool, port int, opts ...Option) (*Serv
 	builderCfg.Dashboard = dashH
 	builderH := dashboard.NewBuilderHandler(pool, builderCfg)
 	r := newRouter(reg, h, pool, logger, dashH, githubConfigH, githubTemplatesH, frontendAppsH, deployProviderH, builderH)
+	r.Method(http.MethodGet, "/{app}/_realtime", newRealtimeHandler(o.realtime, reg, pool, logger))
 
 	s := &Server{
 		httpServer: &http.Server{
@@ -616,6 +618,11 @@ func logMiddleware(logger *zap.Logger, buf *dashboard.RingBuffer) func(http.Hand
 				ContentType: contentType,
 			}
 
+			// A client may wrongly put its token in the query string.
+			if strings.HasSuffix(r.URL.Path, "/_realtime") {
+				entry.Query = ""
+			}
+
 			if isTextContent(contentType) && !isWebhookPath(r.URL.Path) && !isDashboardWebhookTokenPath(r.URL.Path) && !isBuilderPath(r.URL.Path) {
 				if cw.body.Len() > 0 {
 					entry.ResBody = cw.body.String()
@@ -629,7 +636,10 @@ func logMiddleware(logger *zap.Logger, buf *dashboard.RingBuffer) func(http.Hand
 
 			statusStr := fmt.Sprintf("%d", status)
 			httpRequestsTotal.WithLabelValues(method, statusStr).Inc()
-			httpRequestDuration.WithLabelValues(method).Observe(latency.Seconds())
+			// A WebSocket's duration is how long it stayed open, not latency.
+			if status != http.StatusSwitchingProtocols {
+				httpRequestDuration.WithLabelValues(method).Observe(latency.Seconds())
+			}
 		})
 	}
 }

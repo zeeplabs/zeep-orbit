@@ -189,7 +189,13 @@ func cmdServe() *cobra.Command {
 
 			fmt.Printf("zeep-orbit starting on :%d (%d apps loaded)\n", port, len(reg.Apps()))
 
-			srv, err := server.New(reg, pool, port, server.WithBuilder(builderRT.HandlerConfig()))
+			realtimeCfg, err := server.RealtimeConfigFromEnv()
+			if err != nil {
+				fmt.Fprintf(os.Stderr, "error: %v\n", err)
+				os.Exit(1)
+			}
+
+			srv, err := server.New(reg, pool, port, server.WithBuilder(builderRT.HandlerConfig()), server.WithRealtime(realtimeCfg))
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "error: %v\n", err)
 				os.Exit(1)

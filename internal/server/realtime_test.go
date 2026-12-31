@@ -1,0 +1,150 @@
+package server
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	jwtlib "github.com/golang-jwt/jwt/v5"
+	"go.uber.org/zap"
+
+	"github.com/zeeplabs/zeep-orbit/internal/auth"
+	"github.com/zeeplabs/zeep-orbit/internal/config"
+	"github.com/zeeplabs/zeep-orbit/internal/dashboard"
+	"github.com/zeeplabs/zeep-orbit/internal/realtime"
+	"github.com/zeeplabs/zeep-orbit/internal/registry"
+)
+
+const realtimeSecret = "realtime-secret-realtime-secret-32"
+
+func realtimeRegistry() *registry.Registry {
+	reg := registry.New()
+	app := &registry.App{Config: config.AppConfig{Name: "rtapp"}, Realtime: &realtime.AppConfig{Enabled: true}}
+	app.Config.Auth.JWTSecret = realtimeSecret
+	reg.Register(app)
+	return reg
+}
+
+func realtimeServer(t *testing.T, cfg RealtimeConfig) *httptest.Server {
+	t.Helper()
+	s, err := New(realtimeRegistry(), nil, 0, WithRealtime(cfg))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewUnstartedServer(s.Router())
+	// Like the real server, only far shorter: an upgraded connection must not
+	// inherit them.
+	ts.Config.ReadTimeout, ts.Config.WriteTimeout = 200*time.Millisecond, 200*time.Millisecond
+	ts.Start()
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+func realtimeDial(t *testing.T, url, token string) (*websocket.Conn, int, error) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c, resp, err := websocket.Dial(ctx, url, &websocket.DialOptions{
+		Subprotocols: []string{realtime.Subprotocol},
+		HTTPHeader:   http.Header{"Authorization": {"Bearer " + token}},
+	})
+	status := 0
+	if resp != nil {
+		status = resp.StatusCode
+	}
+	if c != nil {
+		t.Cleanup(func() { c.CloseNow() })
+	}
+	return c, status, err
+}
+
+func TestRealtimeThroughRouter(t *testing.T) {
+	ts := realtimeServer(t, RealtimeConfig{Enabled: true})
+	token, err := auth.IssueSessionJWT([]byte(realtimeSecret), "u1", "a@b.co", "rtapp", "member", "s1")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c, _, err := realtimeDial(t, ts.URL+"/rtapp/_realtime", token)
+	if err != nil {
+		t.Fatalf("upgrade through the router: %v", err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if _, data, err := c.Read(ctx); err != nil || !strings.Contains(string(data), `"auth_ok"`) {
+		t.Fatalf("auth_ok: %s %v", data, err)
+	}
+	reading := c.CloseRead(ctx)
+	time.Sleep(500 * time.Millisecond)
+	if err := c.Ping(reading); err != nil {
+		t.Fatalf("connection did not outlive the server timeouts: %v", err)
+	}
+
+	odd, _ := jwtlib.NewWithClaims(jwtlib.SigningMethodHS256, jwtlib.MapClaims{
+		"sub": "u1", "sid": "s1", "token_type": "preview",
+	}).SignedString([]byte(realtimeSecret))
+	if _, status, err := realtimeDial(t, ts.URL+"/rtapp/_realtime", odd); err == nil || status != http.StatusUnauthorized {
+		t.Errorf("unknown token type: status %d, err %v", status, err)
+	}
+
+	// A table called "realtime" is still a REST table.
+	resp, err := http.Get(ts.URL + "/rtapp/realtime")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Errorf("GET /rtapp/realtime = %d, want the REST 401", resp.StatusCode)
+	}
+}
+
+func TestRealtimeOffByDefault(t *testing.T) {
+	s, err := New(realtimeRegistry(), nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	s.Router().ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/rtapp/_realtime", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("status = %d, want 404", w.Code)
+	}
+}
+
+// A client that wrongly puts its token in the URL must not get it logged.
+func TestLogMiddlewareRealtimeQuery(t *testing.T) {
+	buf := dashboard.NewRingBuffer(10)
+	handler := logMiddleware(zap.NewNop(), buf)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusSwitchingProtocols)
+	}))
+	handler.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/rtapp/_realtime?token=secret-marker", nil))
+	e := buf.Recent(1, "", nil)[0]
+	if e.Query != "" || e.Status != http.StatusSwitchingProtocols || e.Path != "/rtapp/_realtime" {
+		t.Fatalf("entry = %+v", e)
+	}
+}
+
+func TestRealtimeConfigFromEnv(t *testing.T) {
+	set := func(enabled, hops, size string) {
+		t.Setenv("REALTIME_ENABLED", enabled)
+		t.Setenv("REALTIME_TRUSTED_PROXY_HOPS", hops)
+		t.Setenv("REALTIME_MAX_MESSAGE_BYTES", size)
+	}
+	set("", "", "")
+	if c, err := RealtimeConfigFromEnv(); err != nil || c != (RealtimeConfig{}) {
+		t.Fatalf("unset: %+v, %v", c, err)
+	}
+	set("true", "2", "1024")
+	if c, err := RealtimeConfigFromEnv(); err != nil || c != (RealtimeConfig{Enabled: true, TrustedProxyHops: 2, MaxMessageBytes: 1024}) {
+		t.Fatalf("set: %+v, %v", c, err)
+	}
+	for _, bad := range [][3]string{{"yes please", "", ""}, {"", "-1", ""}, {"", "x", ""}, {"", "", "0"}, {"", "", "99999999999"}} {
+		set(bad[0], bad[1], bad[2])
+		if _, err := RealtimeConfigFromEnv(); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+}
