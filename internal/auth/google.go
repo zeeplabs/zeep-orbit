@@ -224,19 +224,28 @@ func (h *AppGoogleHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	jwtToken, err := IssueJWT([]byte(app.Config.Auth.JWTSecret), userID, email, appName, role)
+	sessionID, refreshToken, err := createSession(r.Context(), h.pool, app.SchemaName, userID)
+	if err != nil {
+		log.Printf("app google oauth: create session for app %q: %v", appName, err)
+		h.redirectOrError(w, r, frontendRedirect, "Failed to create session", http.StatusInternalServerError)
+		return
+	}
+
+	jwtToken, err := IssueSessionJWT([]byte(app.Config.Auth.JWTSecret), userID, email, appName, role, sessionID)
 	if err != nil {
 		h.redirectOrError(w, r, frontendRedirect, "Failed to issue token", http.StatusInternalServerError)
 		return
 	}
 
 	if frontendRedirect != "" {
-		http.Redirect(w, r, frontendRedirect+"#token="+jwtToken, http.StatusFound)
+		fragment := "#token=" + jwtToken + "&refresh_token=" + refreshToken
+		http.Redirect(w, r, frontendRedirect+fragment, http.StatusFound)
 		return
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
-		"token": jwtToken,
+		"token":         jwtToken,
+		"refresh_token": refreshToken,
 	})
 }
 

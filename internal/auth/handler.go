@@ -117,7 +117,7 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionID, refreshToken, err := h.createSession(r.Context(), schema, userID)
+	sessionID, refreshToken, err := createSession(r.Context(), h.pool, schema, userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
@@ -186,7 +186,7 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	sessionID, refreshToken, err := h.createSession(r.Context(), schema, userID)
+	sessionID, refreshToken, err := createSession(r.Context(), h.pool, schema, userID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
@@ -206,13 +206,13 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 
 // createSession opens a login session for userID and returns its id (the
 // JWT's sid claim) and refresh token.
-func (h *Handler) createSession(ctx context.Context, schema, userID string) (string, string, error) {
+func createSession(ctx context.Context, pool *db.Pool, schema, userID string) (string, string, error) {
 	refreshToken, err := generateRefreshToken()
 	if err != nil {
 		return "", "", err
 	}
 	var sessionID string
-	err = h.pool.QueryRow(ctx,
+	err = pool.QueryRow(ctx,
 		fmt.Sprintf(`INSERT INTO %q."_auth_sessions" (user_id, refresh_token, expires_at) VALUES ($1, $2, $3) RETURNING id`, schema),
 		userID, refreshToken, time.Now().Add(refreshTTL),
 	).Scan(&sessionID)
@@ -221,7 +221,7 @@ func (h *Handler) createSession(ctx context.Context, schema, userID string) (str
 
 // Refresh handles POST /{app}/auth/refresh
 func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
-	app, ok := h.appWithEmail(w, r)
+	app, ok := h.appWithEndUsers(w, r)
 	if !ok {
 		return
 	}
@@ -516,7 +516,7 @@ func (h *Handler) appWithEmail(w http.ResponseWriter, r *http.Request) (*registr
 }
 
 // appWithEndUsers retrieves the app for endpoints that act on a signed-in
-// end user (/auth/me, /auth/logout). End users exist when email/password
+// end user (/auth/me, /auth/logout, /auth/refresh). End users exist when email/password
 // or Google sign-in is enabled; both write to the same _auth_users table
 // (EnsureAuthTables provisions it for any enabled provider), so these
 // endpoints must not be limited to email apps — a Google-only app would

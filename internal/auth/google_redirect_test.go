@@ -255,7 +255,11 @@ func TestGoogleCallback_DeliversTokenToAllowedRedirect(t *testing.T) {
 			if !strings.HasPrefix(loc, tc.wantPrefix) {
 				t.Fatalf("Location = %q, want prefix %q", loc[:min(len(loc), 80)], tc.wantPrefix)
 			}
-			token := loc[strings.Index(loc, "#token=")+len("#token="):]
+			fragment, err := url.ParseQuery(loc[strings.Index(loc, "#")+1:])
+			if err != nil {
+				t.Fatalf("parse fragment: %v", err)
+			}
+			token := fragment.Get("token")
 			claims, err := ParseUserJWT([]byte(redirectTestSecret), token)
 			if err != nil {
 				t.Fatalf("delivered token does not parse as a user token: %v", err)
@@ -313,6 +317,83 @@ func TestGoogleCallback_DeactivatedUserGetsNoToken(t *testing.T) {
 			}
 			if touched {
 				t.Fatal("deactivated user row was modified")
+			}
+		})
+	}
+}
+
+// Google sign-in opens a session like email login does (#76): both delivery
+// formats carry a refresh token, the JWT names the session, and /refresh
+// works even for an app with no email provider.
+func TestGoogleCallback_OpensRefreshableSession(t *testing.T) {
+	const app = testSchema
+	const redirect = "https://app.example.com/auth/done"
+
+	for _, tc := range []struct{ name, redirect string }{
+		{"redirect fragment", redirect},
+		{"json", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sub := "g-session-" + tc.name
+			email := "session-" + strings.ReplaceAll(tc.name, " ", "-") + "@test.com"
+			h, _, reg := newRedirectTestHandlerWithPool(t, app, []any{redirect}, testPool)
+			h.httpClient = &http.Client{Transport: googleTokenTransport{sub: sub, email: email}}
+			state, err := signState([]byte(redirectTestSecret), tc.redirect)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rec := serveGoogle(h, "/"+app+"/auth/google/callback?code=abc&state="+url.QueryEscape(state))
+
+			var token, refresh string
+			if tc.redirect == "" {
+				if rec.Code != http.StatusOK {
+					t.Fatalf("status = %d, want 200 (%s)", rec.Code, rec.Body.String())
+				}
+				body := decodeJSON(t, rec.Body)
+				token, _ = body["token"].(string)
+				refresh, _ = body["refresh_token"].(string)
+			} else {
+				loc := rec.Header().Get("Location")
+				fragment, err := url.ParseQuery(loc[strings.Index(loc, "#")+1:])
+				if err != nil {
+					t.Fatalf("parse fragment: %v", err)
+				}
+				token, refresh = fragment.Get("token"), fragment.Get("refresh_token")
+			}
+			if token == "" || refresh == "" {
+				t.Fatalf("token and refresh_token are required (token %t, refresh %t)", token != "", refresh != "")
+			}
+
+			claims, err := ParseUserJWT([]byte(redirectTestSecret), token)
+			if err != nil {
+				t.Fatalf("parse token: %v", err)
+			}
+			var sessionID string
+			if err := testPool.QueryRow(context.Background(),
+				`SELECT id FROM `+testSchema+`."_auth_sessions" WHERE refresh_token = $1`, refresh,
+			).Scan(&sessionID); err != nil {
+				t.Fatalf("session row: %v", err)
+			}
+			if claims.SessionID != sessionID {
+				t.Fatalf("sid = %q, want %q", claims.SessionID, sessionID)
+			}
+
+			router := chi.NewRouter()
+			router.Post("/{app}/auth/refresh", New(testPool, reg).Refresh)
+			req := httptest.NewRequest(http.MethodPost, "/"+app+"/auth/refresh", jsonBody(map[string]any{"refresh_token": refresh}))
+			refreshRec := httptest.NewRecorder()
+			router.ServeHTTP(refreshRec, req)
+			if refreshRec.Code != http.StatusOK {
+				t.Fatalf("refresh status = %d, want 200 (%s)", refreshRec.Code, refreshRec.Body.String())
+			}
+			rotated := decodeJSON(t, refreshRec.Body)
+			if rotated["refresh_token"] == refresh || rotated["refresh_token"] == nil {
+				t.Fatal("refresh_token was not rotated")
+			}
+			newToken, _ := rotated["token"].(string)
+			newClaims, err := ParseUserJWT([]byte(redirectTestSecret), newToken)
+			if err != nil || newClaims.SessionID != sessionID {
+				t.Fatalf("refreshed token must keep sid %q (err %v)", sessionID, err)
 			}
 		})
 	}
