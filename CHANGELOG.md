@@ -11,6 +11,7 @@ Versioning follows [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **List and revoke a single session (#176).** `GET /{app}/auth/sessions` and `DELETE /{app}/auth/sessions/{id}` let an end user see their sessions and sign one device out without signing out the others (`/logout` still ends all of them). App managers have the same under `/dashboard/api/apps/{id}/users/{userId}/sessions`, audit-logged. Register and login accept an optional `device_name` to label the session. Revoking stops the refresh token at once; an access token already issued stays valid until it expires (up to 1 hour). Existing apps get the two new `_auth_sessions` columns at boot.
 - **End-user JWTs carry a `sid` claim** naming the login session behind them, the groundwork for revoking a single session (#176). `POST /{app}/auth/register` now opens a session too and returns `refresh_token` alongside `token`, like login does. Tokens issued before this change keep working.
 - **Google sign-in returns a refresh token (#76).** The callback opens a session like email login does and returns `refresh_token` in both formats (`#token=...&refresh_token=...` on redirect, or JSON), so desktop apps and CLIs no longer have to sign in again every hour. `POST /{app}/auth/refresh` now also exists for apps that only have Google sign-in (it answered `404`). **Check your client:** code that takes everything after `#token=` as the JWT will now also get `&refresh_token=...`; parse the fragment as query parameters instead.
 

@@ -583,6 +583,39 @@ func addEndUserPaths(spec *Spec, appName string, security []map[string][]string)
 		},
 	}
 
+	sessionSchema := schemaOrRef{
+		Type: "object",
+		Properties: map[string]schemaOrRef{
+			"id":           {Type: "string", Format: "uuid"},
+			"name":         {Type: "string"},
+			"created_at":   {Type: "string", Format: "date-time"},
+			"last_used_at": {Type: "string", Format: "date-time"},
+			"expires_at":   {Type: "string", Format: "date-time"},
+			"current":      {Type: "boolean"},
+		},
+	}
+	spec.Paths[base+"/sessions"] = pathItem{Get: &operation{
+		Tags: []string{appName}, Summary: "List the current user's sessions", OperationID: "auth_sessions_list_" + appName,
+		Security: security,
+		Responses: map[string]response{
+			"200": {Description: "OK", Content: jsonContent(schemaOrRef{
+				Type:       "object",
+				Properties: map[string]schemaOrRef{"sessions": {Type: "array", Items: &sessionSchema}},
+			})},
+			"401": {Description: "Unauthorized"},
+		},
+	}}
+	spec.Paths[base+"/sessions/{sessionId}"] = pathItem{Delete: &operation{
+		Tags: []string{appName}, Summary: "Revoke one session", OperationID: "auth_sessions_revoke_" + appName,
+		Security:   security,
+		Parameters: []parameter{{Name: "sessionId", In: "path", Required: true, Schema: schemaOrRef{Type: "string", Format: "uuid"}}},
+		Responses: map[string]response{
+			"204": {Description: "No Content"},
+			"401": {Description: "Unauthorized"},
+			"404": {Description: "Not Found"},
+		},
+	}}
+
 	spec.Paths[base+"/logout"] = pathItem{Post: &operation{
 		Tags:        []string{appName},
 		Summary:     "Logout",

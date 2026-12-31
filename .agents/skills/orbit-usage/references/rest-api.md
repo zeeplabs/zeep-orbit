@@ -14,6 +14,8 @@ Every app on Orbit gets these routes, mounted under `/{app}/...` where `{app}` i
 | `/logout` | POST | Requires `Authorization: Bearer <jwt>` |
 | `/me` | GET | Requires JWT |
 | `/me` | PATCH | Requires JWT |
+| `/sessions` | GET | Requires JWT of a live session. Own sessions only |
+| `/sessions/{id}` | DELETE | Revokes one session: its refresh token stops working. An access token already issued stays valid until it expires (up to 1h) |
 | `/google/login`, `/google/callback` | GET | OAuth flow, if Google auth is enabled for the app |
 
 The JWT returned here is **per-app**, not the Dashboard/MCP PAT. Send it as `Authorization: Bearer <jwt>` on every table/files call below.

@@ -41,7 +41,9 @@ func (p *Provisioner) provisionAuthTables(ctx context.Context, schema string) ([
 		"user_id"       UUID        NOT NULL REFERENCES %q."_auth_users"("id") ON DELETE CASCADE,
 		"refresh_token" TEXT        NOT NULL UNIQUE,
 		"expires_at"    TIMESTAMPTZ NOT NULL,
-		"created_at"    TIMESTAMPTZ NOT NULL DEFAULT now()
+		"created_at"    TIMESTAMPTZ NOT NULL DEFAULT now(),
+		"name"          TEXT,
+		"last_used_at"  TIMESTAMPTZ
 	)`, schema, schema)
 
 	sessionsCreated, err := p.createAuthTable(ctx, schema, "_auth_sessions", sessionsDDL)
@@ -50,6 +52,9 @@ func (p *Provisioner) provisionAuthTables(ctx context.Context, schema string) ([
 	}
 	if sessionsCreated {
 		created = append(created, schema+"._auth_sessions")
+	}
+	if err := p.addMissingAuthSessionColumns(ctx, schema); err != nil {
+		return nil, err
 	}
 
 	return created, nil
@@ -98,6 +103,57 @@ func (p *Provisioner) addMissingAuthUserColumns(ctx context.Context, schema stri
 		if _, err := p.q.Exec(ctx, sql); err != nil {
 			return fmt.Errorf("auth migration %q: %w", sql, err)
 		}
+	}
+	return nil
+}
+
+// BackfillAuthSessionColumns runs EnsureAuthSessionColumns for every schema.
+// It collects failures instead of stopping, like BackfillEnduserGrants.
+func (p *Provisioner) BackfillAuthSessionColumns(ctx context.Context, schemaNames []string) []error {
+	var errs []error
+	for _, schema := range schemaNames {
+		if err := p.EnsureAuthSessionColumns(ctx, schema); err != nil {
+			errs = append(errs, fmt.Errorf("provisioner: backfill auth session columns %q: %w", schema, err))
+		}
+	}
+	return errs
+}
+
+// EnsureAuthSessionColumns adds the _auth_sessions columns that came after the
+// table first shipped. It is a no-op for an app without that table, and reads
+// only the catalog (no table lock) when nothing is missing.
+func (p *Provisioner) EnsureAuthSessionColumns(ctx context.Context, schema string) error {
+	var table, columns bool
+	err := p.q.QueryRow(ctx,
+		`SELECT
+		   EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema = $1 AND table_name = '_auth_sessions'),
+		   (SELECT count(*) = 2 FROM information_schema.columns
+		    WHERE table_schema = $1 AND table_name = '_auth_sessions' AND column_name IN ('name', 'last_used_at'))`,
+		schema,
+	).Scan(&table, &columns)
+	if err != nil {
+		return err
+	}
+	if !table || columns {
+		return nil
+	}
+	return p.withAppLock(ctx, schema, func(tp *Provisioner) error {
+		return tp.addMissingAuthSessionColumns(ctx, schema)
+	})
+}
+
+func (p *Provisioner) addMissingAuthSessionColumns(ctx context.Context, schema string) error {
+	var present bool
+	if err := p.q.QueryRow(ctx,
+		`SELECT count(*) = 2 FROM information_schema.columns
+		 WHERE table_schema = $1 AND table_name = '_auth_sessions' AND column_name IN ('name', 'last_used_at')`,
+		schema,
+	).Scan(&present); err != nil || present {
+		return err
+	}
+	sql := fmt.Sprintf(`ALTER TABLE %q."_auth_sessions" ADD COLUMN IF NOT EXISTS "name" TEXT, ADD COLUMN IF NOT EXISTS "last_used_at" TIMESTAMPTZ`, schema)
+	if _, err := p.q.Exec(ctx, sql); err != nil {
+		return fmt.Errorf("auth migration %q: %w", sql, err)
 	}
 	return nil
 }

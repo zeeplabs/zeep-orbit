@@ -79,6 +79,8 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		Password string  `json:"password"`
 		Name     string  `json:"name"`
 		Phone    *string `json:"phone"`
+		// DeviceName labels the session in the session list.
+		DeviceName string `json:"device_name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -123,6 +125,8 @@ func (h *Handler) Register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	nameSession(r.Context(), h.pool, schema, sessionID, body.DeviceName)
+
 	token, err := IssueSessionJWT([]byte(app.Config.Auth.JWTSecret), userID, body.Email, app.Config.Name, role, sessionID)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "failed to issue token")
@@ -143,8 +147,9 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var body struct {
-		Email    string `json:"email"`
-		Password string `json:"password"`
+		Email      string `json:"email"`
+		Password   string `json:"password"`
+		DeviceName string `json:"device_name"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeError(w, http.StatusBadRequest, "invalid request body")
@@ -191,6 +196,8 @@ func (h *Handler) Login(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to create session")
 		return
 	}
+
+	nameSession(r.Context(), h.pool, schema, sessionID, body.DeviceName)
 
 	token, err := IssueSessionJWT([]byte(app.Config.Auth.JWTSecret), userID, body.Email, app.Config.Name, role, sessionID)
 	if err != nil {
@@ -284,6 +291,8 @@ func (h *Handler) Refresh(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to rotate session")
 		return
 	}
+
+	touchSession(r.Context(), h.pool, schema, sessionID)
 
 	token, err := IssueSessionJWT([]byte(app.Config.Auth.JWTSecret), userID, email, app.Config.Name, role, sessionID)
 	if err != nil {
