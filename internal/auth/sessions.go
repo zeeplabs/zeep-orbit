@@ -105,6 +105,8 @@ func (h *Handler) RevokeSession(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusNotFound, "session not found")
 		return
 	}
+	// The router's app name, which is how connections are keyed.
+	h.revoke().RevokeSession(r.Context(), chi.URLParam(r, "app"), chi.URLParam(r, "sessionId"))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -172,4 +174,29 @@ func touchSession(ctx context.Context, pool *db.Pool, schema, sessionID string) 
 		fmt.Sprintf(`UPDATE %q."_auth_sessions" SET last_used_at = now() WHERE id = $1`, schema), sessionID); err != nil {
 		log.Printf("auth: touch session: %v", err)
 	}
+}
+
+// LiveSessions returns, of the given session ids, those not expired whose user
+// is active, mapped to that user. Ids are compared as text, so a malformed one
+// simply matches nothing.
+func LiveSessions(ctx context.Context, pool *db.Pool, schema string, sessionIDs []string) (map[string]string, error) {
+	rows, err := pool.Query(ctx, fmt.Sprintf(
+		`SELECT s.id::text, s.user_id::text FROM %q."_auth_sessions" s JOIN %q."_auth_users" u ON u.id = s.user_id
+		 WHERE s.id::text = ANY($1) AND s.expires_at > now() AND u.active`, schema, schema), sessionIDs)
+	if err != nil {
+		return nil, fmt.Errorf("auth: live sessions: %w", err)
+	}
+	defer rows.Close()
+	live := map[string]string{}
+	for rows.Next() {
+		var sessionID, userID string
+		if err := rows.Scan(&sessionID, &userID); err != nil {
+			return nil, fmt.Errorf("auth: live sessions: %w", err)
+		}
+		live[sessionID] = userID
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("auth: live sessions: %w", err)
+	}
+	return live, nil
 }

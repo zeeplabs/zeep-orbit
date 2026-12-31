@@ -7,11 +7,14 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
 	"go.uber.org/zap"
 
+	"github.com/zeeplabs/zeep-orbit/internal/auth"
+	"github.com/zeeplabs/zeep-orbit/internal/dashboard"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
 	"github.com/zeeplabs/zeep-orbit/internal/realtime"
 	"github.com/zeeplabs/zeep-orbit/internal/registry"
@@ -23,6 +26,8 @@ type RealtimeConfig struct {
 	Enabled          bool
 	TrustedProxyHops int
 	MaxMessageBytes  int
+	// sweepInterval overrides how often sessions are rechecked, for tests.
+	sweepInterval time.Duration
 }
 
 // WithRealtime configures /{app}/_realtime. Without it, it answers 404.
@@ -33,8 +38,8 @@ func WithRealtime(cfg RealtimeConfig) Option {
 // newRealtimeHandler wires the realtime package, which cannot import the
 // registry or the token verification itself.
 //
-// The returned close stops the hub; it is nil when realtime is off.
-func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Pool, logger *zap.Logger) (http.Handler, func()) {
+// close stops the hub; it is nil when realtime is off.
+func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Pool, logger *zap.Logger) realtimeParts {
 	var store tokenverify.AppTokens
 	if pool != nil {
 		store = appTokenStore{pool}
@@ -43,20 +48,35 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 	var (
 		serve    func(context.Context, *websocket.Conn, realtime.Session)
 		closeHub func()
+		revoker  realtime.Revoker = realtime.NopRevoker{}
 	)
 	if cfg.Enabled {
 		// Single replica: the in-memory bus and presence.
 		bus := realtime.NewMemoryBus(realtimeBusBuffer)
-		hub := realtime.NewHub(realtime.HubOptions{
+		options := realtime.HubOptions{
 			Bus:             bus,
 			Presence:        realtime.NewMemoryPresence(),
 			MaxMessageBytes: cfg.MaxMessageBytes,
 			Logf:            logf,
-		})
-		serve = hub.Serve
+			SweepInterval:   cfg.sweepInterval,
+		}
+		if pool != nil {
+			options.LiveSessions = func(ctx context.Context, name string, ids []string) (map[string]string, error) {
+				app, ok := reg.Get(name)
+				if !ok {
+					return nil, nil
+				}
+				return auth.LiveSessions(ctx, pool, app.SchemaName, ids)
+			}
+			options.LiveTokens = func(ctx context.Context, name string, jtis []string) (map[string]bool, error) {
+				return dashboard.LiveAppTokens(ctx, pool, name, jtis)
+			}
+		}
+		hub := realtime.NewHub(options)
+		serve, revoker = hub.Serve, hub
 		closeHub = func() { hub.Close(); bus.Close() }
 	}
-	return realtime.NewHandler(realtime.Options{
+	handler := realtime.NewHandler(realtime.Options{
 		Serve:            serve,
 		Enabled:          cfg.Enabled,
 		TrustedProxyHops: cfg.TrustedProxyHops,
@@ -88,7 +108,14 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 			return id, nil
 		},
 		Logf: logf,
-	}), closeHub
+	})
+	return realtimeParts{handler: handler, revoker: revoker, close: closeHub}
+}
+
+type realtimeParts struct {
+	handler http.Handler
+	revoker realtime.Revoker
+	close   func()
 }
 
 // realtimeBusBuffer is how many events may wait for the hub's dispatcher.

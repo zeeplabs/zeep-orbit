@@ -26,6 +26,7 @@ import (
 	"github.com/zeeplabs/zeep-orbit/internal/db"
 	"github.com/zeeplabs/zeep-orbit/internal/provisioner"
 	"github.com/zeeplabs/zeep-orbit/internal/query"
+	"github.com/zeeplabs/zeep-orbit/internal/realtime"
 	"github.com/zeeplabs/zeep-orbit/internal/registry"
 	"github.com/zeeplabs/zeep-orbit/internal/storage"
 	"go.uber.org/zap"
@@ -39,6 +40,8 @@ type Handler struct {
 	prov   *provisioner.Provisioner
 	Logs   *RingBuffer
 	logger *zap.Logger
+	// revoker is nil until SetRevoker: realtime off.
+	revoker realtime.Revoker
 }
 
 // Logger returns the Handler's configured logger — used by internal/mcpserver
@@ -3406,6 +3409,8 @@ func (h *Handler) DeactivateAppUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	h.revoke().RevokeUser(r.Context(), app.Name, userID)
+
 	writeJSON(w, http.StatusOK, map[string]string{"message": "user deactivated"})
 	h.audit(r.Context(), user.ID, user.Email, "app.user.deactivate", "app_user", appID, app.Name+"/"+userID, nil, r.RemoteAddr)
 }
@@ -3509,6 +3514,7 @@ func (h *Handler) UpdateAppUser(w http.ResponseWriter, r *http.Request) {
 		if err := ResetAppUserSessions(r.Context(), h.pool, schema, userID); err != nil {
 			h.logger.Warn("failed to reset app user sessions after email change", zap.Error(err))
 		}
+		h.revoke().RevokeUser(r.Context(), app.Name, userID)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"message": "user updated"})
@@ -3681,6 +3687,8 @@ func (h *Handler) ResetAppUserSessions(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, http.StatusInternalServerError, "failed to reset sessions", err)
 		return
 	}
+
+	h.revoke().RevokeUser(r.Context(), app.Name, userID)
 
 	writeJSON(w, http.StatusOK, map[string]string{"message": "sessions reset"})
 	h.audit(r.Context(), user.ID, user.Email, "app.user.sessions.reset", "app_user", appID, app.Name+"/"+userID, nil, r.RemoteAddr)
@@ -3869,9 +3877,14 @@ func (h *Handler) RevokeAppToken(w http.ResponseWriter, r *http.Request) {
 
 	tokenID := chi.URLParam(r, "tokenId")
 
-	if err := RevokeAppToken(r.Context(), h.pool, tokenID, appID); err != nil {
+	jti, err := RevokeAppToken(r.Context(), h.pool, tokenID, appID)
+	if err != nil {
 		h.writeError(w, r, http.StatusInternalServerError, "failed to revoke token", err)
 		return
+	}
+	// Empty when there was nothing left to revoke; ignored by the revoker.
+	if jti != "" {
+		h.revoke().RevokeToken(r.Context(), app.Name, jti)
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"message": "token revoked"})
 	h.audit(r.Context(), user.ID, user.Email, "app.token.revoke", "app", appID, "", nil, r.RemoteAddr)
@@ -3912,7 +3925,8 @@ func (h *Handler) RegenerateAppSecret(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := RevokeAllAppTokens(r.Context(), h.pool, appID); err != nil {
+	jtis, err := RevokeAllAppTokens(r.Context(), h.pool, appID)
+	if err != nil {
 		h.writeError(w, r, http.StatusInternalServerError, "failed to revoke tokens", err)
 		return
 	}
@@ -3920,6 +3934,9 @@ func (h *Handler) RegenerateAppSecret(w http.ResponseWriter, r *http.Request) {
 	appRow, _, err := GetApp(r.Context(), h.pool, appID, user)
 	if err == nil {
 		h.reg.Register(appRowToRegistryApp(appRow))
+		for _, jti := range jtis {
+			h.revoke().RevokeToken(r.Context(), appRow.Name, jti)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"jwt_secret": newSecret})

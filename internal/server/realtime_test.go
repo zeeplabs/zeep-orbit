@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"github.com/zeeplabs/zeep-orbit/internal/auth"
 	"github.com/zeeplabs/zeep-orbit/internal/config"
 	"github.com/zeeplabs/zeep-orbit/internal/dashboard"
+	"github.com/zeeplabs/zeep-orbit/internal/provisioner"
 	"github.com/zeeplabs/zeep-orbit/internal/realtime"
 	"github.com/zeeplabs/zeep-orbit/internal/registry"
 )
@@ -205,4 +207,117 @@ func TestRealtimeMessagingThroughRouter(t *testing.T) {
 	if got := readUntil(clients[1], "message"); !strings.Contains(got, `"data":"hello"`) || !strings.Contains(got, `"user_id":"u1"`) {
 		t.Fatalf("message = %s", got)
 	}
+}
+
+// RT-30, RT-31, RT-33 with the real auth routes and database.
+func TestRealtimeRevocationEndToEnd(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	const schema = "rtrevoke"
+	for _, sql := range []string{`DROP SCHEMA IF EXISTS rtrevoke CASCADE`, `CREATE SCHEMA rtrevoke`} {
+		if _, err := testPool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	prov := provisioner.New(testPool)
+	if err := prov.EnsureAuthTables(ctx, schema); err != nil {
+		t.Fatal(err)
+	}
+	reg := registry.New()
+	app := &registry.App{Config: config.AppConfig{Name: schema}, SchemaName: schema, Realtime: &realtime.AppConfig{Enabled: true}}
+	app.Config.Auth.JWTSecret = realtimeSecret
+	app.Config.Auth.Providers.Email = true
+	reg.Register(app)
+
+	serve := func(sweep time.Duration) *httptest.Server {
+		s, err := New(reg, testPool, 0, WithRealtime(RealtimeConfig{Enabled: true, sweepInterval: sweep}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		ts := httptest.NewServer(s.Router())
+		t.Cleanup(ts.Close)
+		return ts
+	}
+	// No sweep here, so only the revocation calls can close anything.
+	ts := serve(time.Hour)
+
+	type tokens struct {
+		Token string `json:"token"`
+	}
+	call := func(method, path, token, body string, want int) tokens {
+		t.Helper()
+		req, _ := http.NewRequestWithContext(ctx, method, ts.URL+"/"+schema+path, strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s = %d, want %d", method, path, resp.StatusCode, want)
+		}
+		var out tokens
+		_ = json.NewDecoder(resp.Body).Decode(&out)
+		return out
+	}
+	credentials := `{"email":"rt@example.com","password":"correct-horse-battery"}`
+	call(http.MethodPost, "/auth/register", "", credentials, http.StatusCreated)
+	login := func() string { return call(http.MethodPost, "/auth/login", "", credentials, http.StatusOK).Token }
+
+	connect := func(token string) *websocket.Conn {
+		t.Helper()
+		c, _, err := realtimeDial(t, ts.URL+"/"+schema+"/_realtime", token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	accepted := func(token string) *websocket.Conn {
+		t.Helper()
+		c := connect(token)
+		if _, data, err := c.Read(ctx); err != nil || !strings.Contains(string(data), "auth_ok") {
+			t.Fatalf("auth_ok: %s %v", data, err)
+		}
+		return c
+	}
+	revoked := func(what string, c *websocket.Conn) {
+		t.Helper()
+		within, cancel := context.WithTimeout(ctx, 3*time.Second)
+		defer cancel()
+		_, data, err := c.Read(within)
+		if websocket.CloseStatus(err) != realtime.CloseRevoked {
+			t.Fatalf("%s: got %s %v", what, data, err)
+		}
+	}
+	sid := func(token string) string {
+		claims, err := auth.ParseJWT([]byte(realtimeSecret), token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return claims.SessionID
+	}
+
+	first, second := login(), login()
+	a, b := accepted(first), accepted(second)
+	call(http.MethodDelete, "/auth/sessions/"+sid(second), first, "", http.StatusNoContent)
+	revoked("session revoked", b)
+	revoked("reconnect with the revoked JWT", connect(second))
+
+	third := login()
+	c := accepted(third)
+	call(http.MethodPost, "/auth/logout", first, "", http.StatusNoContent)
+	revoked("logout, first", a)
+	revoked("logout, third", c)
+
+	// Changes made straight in the database are caught by the sweep.
+	token := login()
+	ts = serve(100 * time.Millisecond)
+	byHand := accepted(token)
+	if _, err := testPool.Exec(ctx, `UPDATE rtrevoke."_auth_users" SET active = false`); err != nil {
+		t.Fatal(err)
+	}
+	revoked("deactivated by hand", byHand)
 }

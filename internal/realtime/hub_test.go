@@ -19,6 +19,7 @@ type hubFixture struct {
 	t      *testing.T
 	srv    *httptest.Server
 	bus    *MemoryBus
+	hub    *Hub
 	config atomic.Pointer[AppConfig]
 }
 
@@ -50,6 +51,7 @@ func newHubFixture(t *testing.T, o HubOptions) *hubFixture {
 	o.Bus, o.Presence = f.bus, NewMemoryPresence()
 	hub := NewHub(o)
 	t.Cleanup(hub.Close)
+	f.hub = hub
 
 	tokens := func(token string) (Identity, error) {
 		parts := strings.Split(token, "/") // id/sid/role[/ttl]

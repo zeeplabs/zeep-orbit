@@ -272,6 +272,7 @@ func TestHandlerServes(t *testing.T) {
 	got := make(chan Session, 1)
 	o.Serve = func(ctx context.Context, c *websocket.Conn, s Session) {
 		got <- s
+		_ = writeMessage(ctx, c, authOK(s.ConnectionID, s.ExpiresAt))
 		panic("payload must not be logged")
 	}
 	c, _, err := dial(t, startHandler(t, o), "app1", bearer("user-token"))

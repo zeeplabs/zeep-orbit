@@ -188,7 +188,7 @@ func TestMultiReplica_PodBConvergesAfterSync(t *testing.T) {
 			t.Fatalf("CreateAppToken: %v", err)
 		}
 		tokencache.Set(tok.JTI, true)
-		if err := RevokeAppToken(ctx, pool, tok.ID, app.ID); err != nil {
+		if _, err := RevokeAppToken(ctx, pool, tok.ID, app.ID); err != nil {
 			t.Fatalf("RevokeAppToken: %v", err)
 		}
 		podB.sync(t)

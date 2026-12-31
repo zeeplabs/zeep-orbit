@@ -20,6 +20,7 @@ const (
 	defaultQueueBytes    = 1 << 20
 	defaultPodQueueBytes = 256 << 20
 	defaultPingInterval  = 25 * time.Second
+	defaultSweepInterval = 30 * time.Second
 	pingTimeout          = 10 * time.Second
 	// backendTimeout bounds one call to the bus or the presence store.
 	backendTimeout = 10 * time.Second
@@ -37,6 +38,12 @@ type HubOptions struct {
 	QueueBytes    int
 	PodQueueBytes int64
 	PingInterval  time.Duration
+	// LiveSessions returns, of the given session ids, those that still exist,
+	// have not expired and belong to an active user, mapped to that user.
+	LiveSessions func(ctx context.Context, app string, sessionIDs []string) (map[string]string, error)
+	// LiveTokens reports which app tokens are still active.
+	LiveTokens    func(ctx context.Context, app string, jtis []string) (map[string]bool, error)
+	SweepInterval time.Duration
 	// Logf must never be given payloads, tokens or channel names.
 	Logf func(format string, args ...any)
 }
@@ -51,7 +58,8 @@ type Hub struct {
 	done      chan struct{}
 	closeOnce sync.Once
 
-	mu sync.RWMutex
+	mu    sync.RWMutex
+	conns map[*conn]struct{}
 	// channels holds the local members of each channel; the value is whether
 	// the member subscribed to its messages.
 	channels map[topic]map[*conn]bool
@@ -78,12 +86,16 @@ func NewHub(o HubOptions) *Hub {
 	if o.Logf == nil {
 		o.Logf = func(string, ...any) {}
 	}
-	h := &Hub{HubOptions: o, done: make(chan struct{}), channels: map[topic]map[*conn]bool{}}
+	if o.SweepInterval <= 0 {
+		o.SweepInterval = defaultSweepInterval
+	}
+	h := &Hub{HubOptions: o, done: make(chan struct{}), conns: map[*conn]struct{}{}, channels: map[topic]map[*conn]bool{}}
 	go h.dispatchLoop()
+	go h.sweepLoop()
 	return h
 }
 
-// Close stops the dispatcher.
+// Close stops the dispatcher and the sweep.
 func (h *Hub) Close() { h.closeOnce.Do(func() { close(h.done) }) }
 
 // Serve runs an authenticated connection until it ends. It reads in series, so
@@ -91,6 +103,7 @@ func (h *Hub) Close() { h.closeOnce.Do(func() { close(h.done) }) }
 func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 	c := &conn{
 		hub: h, ws: ws, app: s.App, id: s.ConnectionID, sid: s.SessionID,
+		userID: s.Principal.UserID, tokenID: s.TokenID,
 		session: s, channels: map[string]Member{},
 		out: make(chan outFrame, h.QueueMessages),
 	}
@@ -103,7 +116,13 @@ func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 			loop(ctx)
 		}()
 	}
+	h.mu.Lock()
+	h.conns[c] = struct{}{}
+	h.mu.Unlock()
 	defer func() {
+		h.mu.Lock()
+		delete(h.conns, c)
+		h.mu.Unlock()
 		c.expireAt(time.Time{})
 		c.release()
 		for name := range c.channels {
@@ -114,11 +133,19 @@ func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 		c.wg.Wait()
 	}()
 	c.expireAt(s.ExpiresAt)
+	if h.admit(ctx, c) {
+		c.reply(authOK(c.id, s.ExpiresAt))
+	}
 
 	for {
 		typ, frame, err := ws.Read(ctx)
 		if err != nil {
 			return
+		}
+		// Keep reading to finish the close handshake, but a connection being
+		// closed (revoked, say) may no longer do anything.
+		if c.isClosing() {
+			continue
 		}
 		h.handle(ctx, c, typ == websocket.MessageBinary, frame)
 	}
@@ -312,7 +339,7 @@ func (h *Hub) renew(ctx context.Context, c *conn, token string) {
 	}
 	c.session.Identity = id
 	c.expireAt(id.ExpiresAt)
-	c.reply(ServerMessage{Type: TypeAuthOK, ConnectionID: c.id, ExpiresAt: unixOrZero(id.ExpiresAt)})
+	c.reply(authOK(c.id, id.ExpiresAt))
 
 	for _, channel := range slices.Sorted(maps.Keys(c.channels)) {
 		t := topic{c.app, channel}
@@ -385,9 +412,13 @@ func (h *Hub) dispatch(e Event) {
 			h.Logf("realtime: dispatch panic (%T)\n%s", p, debug.Stack())
 		}
 	}()
+	if e.Control != nil {
+		h.control(*e.Control)
+		return
+	}
 	env := e.Envelope
 	if env == nil {
-		return // control messages: revocation
+		return
 	}
 
 	var to []*conn

@@ -62,7 +62,8 @@ type Options struct {
 	App func(name string) (secret []byte, config *AppConfig, ok bool)
 	// Authenticate validates a token signed for the app.
 	Authenticate func(ctx context.Context, secret []byte, token string) (Identity, error)
-	// Serve runs an authenticated connection until it ends.
+	// Serve runs an authenticated connection until it ends. It sends auth_ok
+	// once it accepts the connection.
 	Serve func(context.Context, *websocket.Conn, Session)
 
 	AuthTimeout time.Duration
@@ -105,8 +106,11 @@ func NewHandler(o Options) http.Handler {
 	return &handler{Options: o, pending: newPendingLimiter(o.MaxPending, o.MaxPendingPerIP)}
 }
 
-// discard keeps a connection open, ignoring what it sends.
-func discard(ctx context.Context, c *websocket.Conn, _ Session) {
+// discard accepts a connection and ignores what it sends.
+func discard(ctx context.Context, c *websocket.Conn, s Session) {
+	if writeMessage(ctx, c, authOK(s.ConnectionID, s.ExpiresAt)) != nil {
+		return
+	}
 	for {
 		if _, _, err := c.Read(ctx); err != nil {
 			return
@@ -196,10 +200,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		return h.identify(ctx, secret, token)
 	}
-	ok = writeMessage(ctx, c, ServerMessage{Type: TypeAuthOK, ConnectionID: s.ConnectionID, ExpiresAt: unixOrZero(s.ExpiresAt)}) == nil
-	if ok {
-		h.Serve(ctx, c, s)
-	}
+	h.Serve(ctx, c, s)
 }
 
 // identify authenticates a token and requires what a connection needs to be
@@ -289,9 +290,10 @@ func newConnectionID() string {
 	return hex.EncodeToString(b[:])
 }
 
-func unixOrZero(t time.Time) int64 {
-	if t.IsZero() {
-		return 0
+func authOK(connectionID string, expiresAt time.Time) ServerMessage {
+	m := ServerMessage{Type: TypeAuthOK, ConnectionID: connectionID}
+	if !expiresAt.IsZero() {
+		m.ExpiresAt = expiresAt.Unix()
 	}
-	return t.Unix()
+	return m
 }

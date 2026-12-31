@@ -15,14 +15,18 @@ type outFrame struct {
 
 // conn is one authenticated connection of the hub.
 //
-// session, channels and expiry belong to the read loop. The dispatcher only
-// uses id and sid, which never change, and send.
+// session, channels and expiry belong to the read loop. Other goroutines only
+// use app, id, userID, sid and tokenID, which never change, and send or
+// shutdown.
 type conn struct {
 	hub *Hub
 	ws  *websocket.Conn
 	app string
 	id  string
 	sid string
+	// userID is set for users, tokenID for app tokens.
+	userID  string
+	tokenID string
 
 	session  Session
 	channels map[string]Member
@@ -76,6 +80,12 @@ func (c *conn) closeLocked(code int, reason string) {
 		defer c.wg.Done()
 		_ = c.ws.Close(websocket.StatusCode(code), reason)
 	}()
+}
+
+func (c *conn) isClosing() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.done
 }
 
 // release stops accepting frames and returns the queued bytes to the pod.
