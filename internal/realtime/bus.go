@@ -51,6 +51,8 @@ type Event struct {
 	Channel  string
 	Envelope *Envelope
 	Control  *ControlMsg
+	// Lost means publishes may have been missed: clients have to resync.
+	Lost bool
 }
 
 // Bus carries publishes and control messages between pods. Delivery is at most

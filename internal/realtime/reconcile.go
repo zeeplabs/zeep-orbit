@@ -10,8 +10,13 @@ import (
 )
 
 // Available reports whether this pod may take connections: it is not draining
-// and, with a single-pod bus, no other pod is alive.
-func (h *Hub) Available() bool { return !h.draining.Load() && !h.crowded.Load() }
+// its bus works and, with a single-pod bus, no other pod is alive.
+func (h *Hub) Available() bool {
+	if bus, ok := h.Bus.(interface{ Healthy() bool }); ok && !bus.Healthy() {
+		return false
+	}
+	return !h.draining.Load() && !h.crowded.Load()
+}
 
 func (h *Hub) connections() []*conn {
 	h.mu.RLock()

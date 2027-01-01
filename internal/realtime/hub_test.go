@@ -63,7 +63,12 @@ func newHubFixture(t *testing.T, o HubOptions) *hubFixture {
 	if o.ReconcileInterval == 0 {
 		o.ReconcileInterval = time.Hour
 	}
-	o.Bus, o.Presence = f.bus, NewMemoryPresence()
+	if o.Bus == nil {
+		o.Bus = f.bus
+	}
+	if o.Presence == nil {
+		o.Presence = NewMemoryPresence()
+	}
 	hub := NewHub(o)
 	t.Cleanup(hub.Close)
 	f.hub = hub

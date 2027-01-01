@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"hash/maphash"
 	"runtime/debug"
 	"slices"
 	"sync"
@@ -83,6 +84,8 @@ type Hub struct {
 
 	rateMu   sync.Mutex
 	appRates map[string]*appBuckets
+
+	topicLocks [64]sync.Mutex
 
 	// channels holds the local members of each channel; the value is whether
 	// the member subscribed to its messages.
@@ -484,13 +487,26 @@ func (h *Hub) renew(ctx context.Context, c *conn, token string) {
 	h.applyPolicy(c, cfg.Policy)
 }
 
+// addLocal and removeLocal call the bus outside h.mu, which the dispatcher
+// needs: a remote bus waits for a confirmation arriving behind its events.
+// The topic's lock keeps its subscribe and unsubscribe in order.
 func (h *Hub) addLocal(ctx context.Context, t topic, c *conn, subscribe bool) error {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	if h.channels[t] == nil {
+	lock := h.topicLock(t)
+	lock.Lock()
+	defer lock.Unlock()
+	h.mu.RLock()
+	_, here := h.channels[t]
+	h.mu.RUnlock()
+	if !here {
+		ctx, cancel := context.WithTimeout(ctx, backendTimeout)
+		defer cancel()
 		if err := h.Bus.Subscribe(ctx, t.appID, t.channel); err != nil {
 			return err
 		}
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.channels[t] == nil {
 		h.channels[t] = map[*conn]bool{}
 	}
 	h.channels[t][c] = subscribe
@@ -498,15 +514,28 @@ func (h *Hub) addLocal(ctx context.Context, t topic, c *conn, subscribe bool) er
 }
 
 func (h *Hub) removeLocal(ctx context.Context, t topic, c *conn) error {
+	lock := h.topicLock(t)
+	lock.Lock()
+	defer lock.Unlock()
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	delete(h.channels[t], c)
-	if members, ok := h.channels[t]; ok && len(members) == 0 {
+	members, ok := h.channels[t]
+	empty := ok && len(members) == 0
+	if empty {
 		delete(h.channels, t)
-		return h.Bus.Unsubscribe(ctx, t.appID, t.channel)
 	}
-	return nil
+	h.mu.Unlock()
+	if !empty {
+		return nil
+	}
+	return h.Bus.Unsubscribe(ctx, t.appID, t.channel)
 }
+
+func (h *Hub) topicLock(t topic) *sync.Mutex {
+	return &h.topicLocks[maphash.Comparable(topicSeed, t)%uint64(len(h.topicLocks))]
+}
+
+var topicSeed = maphash.MakeSeed()
 
 // unsubscribe stops deliveries to a member, reporting whether it received any.
 func (h *Hub) unsubscribe(t topic, c *conn) bool {
@@ -542,6 +571,13 @@ func (h *Hub) dispatch(e Event) {
 			h.Logf("realtime: dispatch panic (%T)\n%s", p, debug.Stack())
 		}
 	}()
+	if e.Lost {
+		h.Logf("realtime: bus subscription lost, closing connections")
+		for _, c := range h.connections() {
+			c.shutdown(CloseUnavailable, "unavailable")
+		}
+		return
+	}
 	if e.Control != nil {
 		h.control(*e.Control)
 		return
