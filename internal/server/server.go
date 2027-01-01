@@ -70,7 +70,8 @@ type Server struct {
 type Option func(*serverOptions)
 
 type serverOptions struct {
-	builder dashboard.BuilderHandlerConfig
+	builder  dashboard.BuilderHandlerConfig
+	realtime RealtimeConfig
 }
 
 // WithBuilder wires the AI Frontend Builder (ai-frontend-builder T30). cfg
@@ -118,7 +119,10 @@ func New(reg *registry.Registry, pool *db.Pool, port int, opts ...Option) (*Serv
 	builderCfg.Logger = logger
 	builderCfg.Dashboard = dashH
 	builderH := dashboard.NewBuilderHandler(pool, builderCfg)
-	r := newRouter(reg, h, pool, logger, dashH, githubConfigH, githubTemplatesH, frontendAppsH, deployProviderH, builderH)
+	rt := newRealtimeHandler(o.realtime, reg, pool, logger)
+	dashH.SetRevoker(rt.revoker)
+	dashH.SetRealtimeStatus(rt.status)
+	r := newRouter(reg, h, pool, logger, dashH, githubConfigH, githubTemplatesH, frontendAppsH, deployProviderH, builderH, rt)
 
 	s := &Server{
 		httpServer: &http.Server{
@@ -131,6 +135,9 @@ func New(reg *registry.Registry, pool *db.Pool, port int, opts ...Option) (*Serv
 		reg:     reg,
 		logger:  logger,
 		handler: h,
+	}
+	if rt.close != nil {
+		s.OnShutdown(func(ctx context.Context) error { rt.close(ctx); return nil })
 	}
 
 	return s, nil
@@ -209,7 +216,7 @@ func buildLogger() (*zap.Logger, error) {
 }
 
 // newRouter builds the chi.Mux with all routes and middleware.
-func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Logger, dashH *dashboard.Handler, githubConfigH *dashboard.GitHubConfigHandler, githubTemplatesH *dashboard.GitHubTemplatesHandler, frontendAppsH *dashboard.FrontendAppsHandler, deployProviderH *dashboard.DeployProviderConfigHandler, builderH *dashboard.BuilderHandler) *chi.Mux {
+func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Logger, dashH *dashboard.Handler, githubConfigH *dashboard.GitHubConfigHandler, githubTemplatesH *dashboard.GitHubTemplatesHandler, frontendAppsH *dashboard.FrontendAppsHandler, deployProviderH *dashboard.DeployProviderConfigHandler, builderH *dashboard.BuilderHandler, rt realtimeParts) *chi.Mux {
 	logBuf := dashH.Logs
 	r := chi.NewRouter()
 
@@ -338,6 +345,13 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 		r.With(dashboard.RequireAuth(pool)).Delete("/api/apps/{id}/webhooks/{webhookId}/mappings/{mappingId}", dashH.DeleteEventMapping)
 		r.With(dashboard.RequireAuth(pool)).Post("/api/apps/{id}/webhooks/{webhookId}/activate", dashH.ActivateWebhook)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/webhooks/{webhookId}/deliveries", dashH.ListWebhookDeliveries)
+		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/realtime", dashH.GetRealtime)
+		r.With(dashboard.RequireAuth(pool)).Put("/api/apps/{id}/realtime", dashH.UpdateRealtime)
+		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/realtime/templates", dashH.ListRealtimeTemplates)
+		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/realtime/rules", dashH.ListRealtimeRules)
+		r.With(dashboard.RequireAuth(pool)).Post("/api/apps/{id}/realtime/rules", dashH.CreateRealtimeRule)
+		r.With(dashboard.RequireAuth(pool)).Put("/api/apps/{id}/realtime/rules/{ruleId}", dashH.UpdateRealtimeRule)
+		r.With(dashboard.RequireAuth(pool)).Delete("/api/apps/{id}/realtime/rules/{ruleId}", dashH.DeleteRealtimeRule)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/tables/{table}/policies", dashH.ListTablePolicies)
 		r.With(dashboard.RequireAuth(pool)).Post("/api/apps/{id}/tables/{table}/policies", dashH.CreateTablePolicy)
 		r.With(dashboard.RequireAuth(pool)).Put("/api/apps/{id}/tables/{table}/policies/{policyId}", dashH.UpdateTablePolicy)
@@ -522,6 +536,8 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 	r.Get("/dashboard/api/auth/google/callback", googleH.Callback)
 
 	ah := auth.New(pool, reg)
+	ah.SetRevoker(rt.revoker)
+	r.Method(http.MethodGet, "/{app}/_realtime", rt.handler)
 	appGoogleH := auth.NewAppGoogleHandler(pool, reg)
 	r.Route("/{app}/auth", func(r chi.Router) {
 		r.Get("/providers", appGoogleH.ListProviders)
@@ -616,6 +632,11 @@ func logMiddleware(logger *zap.Logger, buf *dashboard.RingBuffer) func(http.Hand
 				ContentType: contentType,
 			}
 
+			// A client may wrongly put its token in the query string.
+			if strings.HasSuffix(r.URL.Path, "/_realtime") {
+				entry.Query = ""
+			}
+
 			if isTextContent(contentType) && !isWebhookPath(r.URL.Path) && !isDashboardWebhookTokenPath(r.URL.Path) && !isBuilderPath(r.URL.Path) {
 				if cw.body.Len() > 0 {
 					entry.ResBody = cw.body.String()
@@ -629,7 +650,10 @@ func logMiddleware(logger *zap.Logger, buf *dashboard.RingBuffer) func(http.Hand
 
 			statusStr := fmt.Sprintf("%d", status)
 			httpRequestsTotal.WithLabelValues(method, statusStr).Inc()
-			httpRequestDuration.WithLabelValues(method).Observe(latency.Seconds())
+			// A WebSocket's duration is how long it stayed open, not latency.
+			if status != http.StatusSwitchingProtocols {
+				httpRequestDuration.WithLabelValues(method).Observe(latency.Seconds())
+			}
 		})
 	}
 }

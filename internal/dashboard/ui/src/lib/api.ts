@@ -4171,3 +4171,167 @@ export function usePublishBuilderSession(
     },
   })
 }
+
+// --- Realtime ---------------------------------------------------------------
+
+export const REALTIME_QUOTA_KEYS = [
+  'connections',
+  'messages_per_second',
+  'connection_messages_per_second',
+  'channels_per_connection',
+  'presence_bytes',
+  'message_bytes',
+] as const
+
+export type RealtimeQuotaKey = (typeof REALTIME_QUOTA_KEYS)[number]
+export type RealtimeQuotas = Partial<Record<RealtimeQuotaKey, number>>
+
+export interface RealtimeSettings {
+  enabled: boolean
+  allowed_origins: string[]
+  quotas: RealtimeQuotas
+  installation: {
+    enabled: boolean
+    available: boolean
+    limits: Record<RealtimeQuotaKey, number>
+  }
+}
+
+// Every key is sent: the server replaces what is present, so an empty list or
+// object is how a value gets cleared.
+// An omitted key keeps what is stored.
+export type RealtimeSettingsInput = Pick<RealtimeSettings, 'enabled' | 'allowed_origins'> &
+  Partial<Pick<RealtimeSettings, 'quotas'>>
+
+export type RealtimeAction = 'join' | 'publish' | 'subscribe'
+export type RealtimePrincipal = 'user' | 'service'
+
+export interface RealtimeRuleInput {
+  pattern: string
+  actions: RealtimeAction[]
+  principals?: RealtimePrincipal[]
+  roles?: string[]
+  public?: boolean
+}
+
+export interface RealtimeRule extends Required<RealtimeRuleInput> {
+  id: string
+}
+
+export interface RealtimeTemplate {
+  id: string
+  rules: RealtimeRuleInput[]
+}
+
+const realtimePath = (appId: string) => `/dashboard/api/apps/${appId}/realtime`
+
+export function useRealtime(appId: string): UseQueryResult<RealtimeSettings> {
+  return useQuery({
+    queryKey: ['realtime', appId],
+    queryFn: () => apiFetch<RealtimeSettings>(realtimePath(appId)),
+    retry: false,
+  })
+}
+
+export function useUpdateRealtime(
+  appId: string,
+): UseMutationResult<RealtimeSettings, Error, RealtimeSettingsInput> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (input) =>
+      apiFetch<RealtimeSettings>(realtimePath(appId), {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      }),
+    onSuccess: (data) => {
+      qc.setQueryData(['realtime', appId], data)
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}
+
+export function useRealtimeRules(appId: string): UseQueryResult<RealtimeRule[]> {
+  return useQuery({
+    queryKey: ['realtime-rules', appId],
+    queryFn: async () => (await apiFetch<{ rules: RealtimeRule[] }>(`${realtimePath(appId)}/rules`)).rules,
+    retry: false,
+  })
+}
+
+export function useRealtimeTemplates(appId: string): UseQueryResult<RealtimeTemplate[]> {
+  return useQuery({
+    queryKey: ['realtime-templates', appId],
+    queryFn: async () =>
+      (await apiFetch<{ templates: RealtimeTemplate[] }>(`${realtimePath(appId)}/templates`)).templates,
+    retry: false,
+  })
+}
+
+export function useSaveRealtimeRule(
+  appId: string,
+): UseMutationResult<RealtimeRule, Error, RealtimeRuleInput & { ruleId?: string }> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ ruleId, ...rule }) =>
+      apiFetch<RealtimeRule>(`${realtimePath(appId)}/rules${ruleId ? `/${ruleId}` : ''}`, {
+        method: ruleId ? 'PUT' : 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(rule),
+      }),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['realtime-rules', appId] })
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}
+
+export function useDeleteRealtimeRule(appId: string): UseMutationResult<void, Error, string> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (ruleId) => apiFetch<void>(`${realtimePath(appId)}/rules/${ruleId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['realtime-rules', appId] })
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}
+
+export interface AppUserSession {
+  id: string
+  name: string
+  created_at: string
+  last_used_at: string
+  expires_at: string
+}
+
+const userSessionsPath = (appId: string, userId: string) =>
+  `/dashboard/api/apps/${appId}/users/${userId}/sessions`
+
+export function useAppUserSessions(appId: string, userId: string): UseQueryResult<AppUserSession[]> {
+  return useQuery({
+    queryKey: ['app-user-sessions', appId, userId],
+    queryFn: async () =>
+      (await apiFetch<{ sessions: AppUserSession[] }>(userSessionsPath(appId, userId))).sessions,
+  })
+}
+
+export function useRevokeAppUserSession(appId: string, userId: string): UseMutationResult<void, Error, string> {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: (sessionId) =>
+      apiFetch<void>(`${userSessionsPath(appId, userId)}/${sessionId}`, { method: 'DELETE' }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['app-user-sessions', appId, userId] })
+    },
+    onError: (error) => {
+      toast.error(error.message)
+    },
+  })
+}

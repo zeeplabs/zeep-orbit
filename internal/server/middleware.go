@@ -2,17 +2,17 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	jwtlib "github.com/golang-jwt/jwt/v5"
 	"github.com/zeeplabs/zeep-orbit/internal/auth"
 	"github.com/zeeplabs/zeep-orbit/internal/dashboard"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
 	"github.com/zeeplabs/zeep-orbit/internal/registry"
-	"github.com/zeeplabs/zeep-orbit/internal/tokencache"
+	"github.com/zeeplabs/zeep-orbit/internal/tokenverify"
 )
 
 // contextKey is the type for context keys in this package.
@@ -90,70 +90,49 @@ func JWTMiddleware(reg *registry.Registry, pool *db.Pool) func(http.Handler) htt
 				return
 			}
 
-			secret := []byte(app.Config.Auth.JWTSecret)
-			token, err := jwtlib.Parse(
-				rawToken,
-				func(t *jwtlib.Token) (any, error) {
-					return secret, nil
-				},
-				jwtlib.WithValidMethods([]string{"HS256"}),
-			)
-			if err != nil || !token.Valid {
+			var store tokenverify.AppTokens
+			if pool != nil {
+				store = appTokenStore{pool}
+			}
+			tok, err := tokenverify.Verify(r.Context(), store, []byte(app.Config.Auth.JWTSecret), rawToken)
+			if errors.Is(err, tokenverify.ErrInactive) {
+				writeError(w, http.StatusUnauthorized, "token revoked or expired")
+				return
+			}
+			if err != nil {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
 
-			// app_token jti validation
-			if pool != nil {
-				if mapClaims, ok := token.Claims.(jwtlib.MapClaims); ok {
-					if tokenType, _ := mapClaims["token_type"].(string); tokenType == "app_token" {
-						jti, _ := mapClaims["jti"].(string)
-						if jti == "" {
-							writeError(w, http.StatusUnauthorized, "unauthorized")
-							return
-						}
-
-						active, cached := tokencache.IsActive(jti)
-						if !cached {
-							gen := tokencache.Generation()
-							tokenRow, err := dashboard.GetAppTokenByJTI(r.Context(), pool, jti)
-							if err != nil || tokenRow == nil {
-								tokencache.SetIfGeneration(jti, false, gen)
-								writeError(w, http.StatusUnauthorized, "unauthorized")
-								return
-							}
-							active = tokenRow.RevokedAt == nil
-							if active && tokenRow.ExpiresAt != nil && time.Now().After(*tokenRow.ExpiresAt) {
-								active = false
-							}
-							tokencache.SetIfGeneration(jti, active, gen)
-						}
-
-						if !active {
-							writeError(w, http.StatusUnauthorized, "token revoked or expired")
-							return
-						}
-
-						go func() {
-							ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-							defer cancel()
-							dashboard.TouchAppToken(ctx, pool, jti)
-						}()
-					}
-				}
-			}
-
 			ctx := r.Context()
-			if authClaims, err := auth.ParseJWT(secret, rawToken); err == nil && authClaims.Subject != "" {
+			if tok.Subject != "" {
 				ctx = auth.WithUser(ctx, &auth.AuthUser{
-					ID:    authClaims.Subject,
-					Email: authClaims.Email,
-					App:   authClaims.App,
-					Role:  authClaims.Role,
+					ID:    tok.Subject,
+					Email: tok.Email,
+					App:   tok.App,
+					Role:  tok.Role,
 				})
 			}
 			ctx = context.WithValue(ctx, appContextKey, app)
 			next.ServeHTTP(w, r.WithContext(ctx))
 		})
 	}
+}
+
+// appTokenStore adapts the dashboard's app_tokens table to tokenverify.
+type appTokenStore struct{ pool *db.Pool }
+
+func (s appTokenStore) Lookup(ctx context.Context, jti string) (revokedAt, expiresAt *time.Time, err error) {
+	row, err := dashboard.GetAppTokenByJTI(ctx, s.pool, jti)
+	if err != nil {
+		return nil, nil, err
+	}
+	if row == nil {
+		return nil, nil, errors.New("app token not found")
+	}
+	return row.RevokedAt, row.ExpiresAt, nil
+}
+
+func (s appTokenStore) Touch(ctx context.Context, jti string) {
+	dashboard.TouchAppToken(ctx, s.pool, jti)
 }

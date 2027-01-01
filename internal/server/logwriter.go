@@ -15,6 +15,10 @@ type captureResponseWriter struct {
 	body       bytes.Buffer
 }
 
+// Unwrap exposes the wrapped writer, so a WebSocket upgrade can hijack the
+// connection.
+func (w *captureResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func (w *captureResponseWriter) WriteHeader(code int) {
 	w.statusCode = code
 	w.ResponseWriter.WriteHeader(code)

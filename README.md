@@ -84,6 +84,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/myapp/tasks
 | **Soft Delete**        | Configurable soft delete toggle (dashboard settings)     |
 | **Retention & Purge**  | Background job hard-deletes soft-deleted rows past the retention window (off by default, audit-logged) |
 | **Per-Table Row Retention** | Per table, delete rows whose timestamp column (e.g. `created_at`) is older than N days, with an optional literal condition — server-side job, batched and replica-safe, with a run log that never stores row data (dashboard + MCP) |
+| **Realtime Channels**  | Off by default. WebSocket pub/sub with presence and directed messages, authorized by per-app channel rules; revoking access closes the connection. Single replica only for now |
 | **Query Timeout**      | Global `statement_timeout` on app data-plane queries (default 30s, `0` disables) |
 | **Rate Limiting**      | Per-app, per-IP sliding window (configurable RPM)        |
 | **File Storage**       | Per-app S3-compatible storage (DO Spaces, AWS, MinIO)    |
@@ -678,6 +679,10 @@ on `latest` — that way `helm upgrade` alone triggers the rollout as expected.
 | `BRAND_THEME`                | No       | Default theme (azure, emerald, ruby, amber, orange) |
 | `BRAND_COMPANY_NAME`         | No       | Company name for white-label                        |
 | `LOG_LEVEL`                  | No       | Set `debug` for development output                  |
+| `REALTIME_ENABLED` | No | Turns Realtime channels on for the installation (default: `false`); single replica only for now: with more than one instance alive, connections are refused; each app also has to turn it on |
+| `REALTIME_TRUSTED_PROXY_HOPS` | No | Number of trusted reverse proxies appending to `X-Forwarded-For`, used to identify Realtime clients (default: `0`) |
+| `REALTIME_MAX_MESSAGE_BYTES` | No | Largest Realtime message payload, 1 to 1048576 (default: `65536`) |
+| `REALTIME_MAX_CONNECTIONS_PER_APP` | No | Most Realtime connections of one app on each instance, 1 to 100000 (default: `1000`) |
 | `DASHBOARD_LOG_BUFFER_SIZE`  | No       | Ring buffer size for log viewer (default: 2000)     |
 | `DB_MAX_CONNS`               | No       | Max Postgres connections per pod (default: 10). Each pod also opens 1 for the readiness probe and up to 4 for webhook deduplication: keep replicas × (this value + 5) under the server's `max_connections`; an invalid value stops boot |
 | `ORBIT_PUBLIC_URL`           | No       | Externally-visible base URL (e.g. `https://orbit.example.com`) for the OAuth 2.1 metadata document (`/.well-known/oauth-authorization-server`). Without it, the URL is derived from the request's `Host`/`X-Forwarded-Proto` headers — set this when Orbit isn't behind a proxy that validates those headers, so an MCP client can't be pointed at a spoofed token endpoint. |

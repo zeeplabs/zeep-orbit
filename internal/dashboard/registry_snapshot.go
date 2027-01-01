@@ -54,13 +54,20 @@ func LoadRegistrySnapshot(ctx context.Context, pool *db.Pool) (registry.Snapshot
 		return registry.Snapshot{}, fmt.Errorf("dashboard: load registry snapshot: apps rows: %w", err)
 	}
 
+	realtimeConfigs, err := loadRealtimeConfigs(ctx, pool)
+	if err != nil {
+		return registry.Snapshot{}, fmt.Errorf("dashboard: load registry snapshot: %w", err)
+	}
+
 	regApps := make(map[string]*registry.App, len(apps))
 	for _, a := range apps {
 		a.Tables, err = loadAppTables(ctx, pool, a.ID)
 		if err != nil {
 			return registry.Snapshot{}, fmt.Errorf("dashboard: load registry snapshot: tables for %s: %w", a.Name, err)
 		}
-		regApps[a.Name] = appRowToRegistryApp(a)
+		regApp := appRowToRegistryApp(a)
+		regApp.Realtime = realtimeConfigs[a.ID]
+		regApps[a.Name] = regApp
 	}
 
 	sysCfg, err := GetSystemConfig(ctx, pool)

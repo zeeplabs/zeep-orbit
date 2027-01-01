@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
+	"github.com/zeeplabs/zeep-orbit/internal/realtime"
 	"github.com/zeeplabs/zeep-orbit/internal/registry"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -51,6 +52,18 @@ type Handler struct {
 	pool *db.Pool
 	reg  *registry.Registry
 	rl   *rateLimiter
+	// revoker is nil until SetRevoker: realtime off.
+	revoker realtime.Revoker
+}
+
+// SetRevoker tells realtime when a user ends a session.
+func (h *Handler) SetRevoker(r realtime.Revoker) { h.revoker = r }
+
+func (h *Handler) revoke() realtime.Revoker {
+	if h.revoker == nil {
+		return realtime.NopRevoker{}
+	}
+	return h.revoker
 }
 
 // New creates an auth Handler.
@@ -327,6 +340,8 @@ func (h *Handler) Logout(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "failed to delete sessions")
 		return
 	}
+
+	h.revoke().RevokeUser(r.Context(), app.Config.Name, user.ID)
 
 	w.WriteHeader(http.StatusNoContent)
 }

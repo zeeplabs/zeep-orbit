@@ -82,6 +82,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/aminhaapp/tarefas
 | **Soft Delete**        | Toggle configurável de eliminação lógica (definições do dashboard) |
 | **Retenção e Purga**   | Job em background elimina definitivamente registos soft-deleted fora da janela de retenção (desligado por omissão, auditado) |
 | **Retenção de linhas por tabela** | Por tabela, elimina linhas cuja coluna de data (ex.: `created_at`) ultrapassou N dias, com condição literal opcional — job no servidor, em lotes e seguro com várias réplicas, com registo de execução que nunca guarda dados das linhas (dashboard + MCP) |
+| **Canais Realtime**    | Desligado por predefinição. Pub/sub via WebSocket com presença e mensagens direcionadas, autorizado por regras de canal por app; revogar o acesso fecha a ligação. Por enquanto só com uma réplica |
 | **Timeout de Query**   | `statement_timeout` global nas queries de dados das aplicações (por omissão 30s, `0` desliga) |
 | **Rate Limiting**      | Sliding window por aplicação e por IP (RPM configurável) |
 | **Armazenamento de Ficheiros** | Armazenamento S3-compatível por aplicação (DO Spaces, AWS, MinIO) |
@@ -677,6 +678,10 @@ Em produção, fixe `image.tag` ou `image.digest` no `values.yaml` em vez de dep
 | `BRAND_THEME`                  | Não         | Tema por defeito (azure, emerald, ruby, amber, orange) |
 | `BRAND_COMPANY_NAME`           | Não         | Nome da empresa para white-label                        |
 | `LOG_LEVEL`                    | Não         | Defina `debug` para output de desenvolvimento           |
+| `REALTIME_ENABLED` | Não | Ativa os canais Realtime na instalação (predefinição: `false`); por enquanto só com uma réplica: com mais do que uma instância viva, as ligações são recusadas; cada app também tem de ativar |
+| `REALTIME_TRUSTED_PROXY_HOPS` | Não | Número de proxies reversos de confiança que acrescentam `X-Forwarded-For`, para identificar clientes Realtime (predefinição: `0`) |
+| `REALTIME_MAX_MESSAGE_BYTES` | Não | Maior payload de mensagem Realtime, de 1 a 1048576 (predefinição: `65536`) |
+| `REALTIME_MAX_CONNECTIONS_PER_APP` | Não | Máximo de ligações Realtime de uma app em cada instância, de 1 a 100000 (predefinição: `1000`) |
 | `DASHBOARD_LOG_BUFFER_SIZE`    | Não         | Tamanho do ring buffer do visualizador de logs (padrão: 2000) |
 | `DB_MAX_CONNS`                 | Não         | Máximo de ligações Postgres por pod (padrão: 10). Cada pod abre ainda 1 para o readiness probe e até 4 para a deduplicação de webhooks: mantenha réplicas × (este valor + 5) abaixo do `max_connections` do servidor; um valor inválido impede o arranque |
 | `ORBIT_PUBLIC_URL`             | Não         | URL base visível externamente (ex: `https://orbit.example.com`) para o documento de metadados OAuth 2.1 (`/.well-known/oauth-authorization-server`). Sem ela, a URL é derivada dos cabeçalhos `Host`/`X-Forwarded-Proto` do pedido — defina quando o Orbit não estiver atrás de um proxy que valide esses cabeçalhos, para que um cliente MCP não possa ser apontado para um endpoint de token falsificado. |

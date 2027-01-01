@@ -67,6 +67,7 @@ func (h *Handler) RevokeAppUserSession(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "session not found"})
 		return
 	}
+	h.revoke().RevokeSession(r.Context(), appName, sessionID)
 	w.WriteHeader(http.StatusNoContent)
 	h.audit(r.Context(), user.ID, user.Email, "app.user.session.revoke", "app_user", chi.URLParam(r, "id"), appName+"/"+userID+"/"+sessionID, nil, r.RemoteAddr)
 }

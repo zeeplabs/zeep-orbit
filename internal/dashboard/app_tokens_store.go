@@ -106,27 +106,29 @@ func CreateAppToken(ctx context.Context, pool *db.Pool, input CreateAppTokenInpu
 	return &t, nil
 }
 
-func RevokeAppToken(ctx context.Context, pool *db.Pool, tokenID string, appID string) error {
+// RevokeAppToken returns the jti it revoked, empty if there was none.
+func RevokeAppToken(ctx context.Context, pool *db.Pool, tokenID string, appID string) (string, error) {
 	var jti string
 	err := pool.QueryRow(ctx,
 		`UPDATE zeep_system.app_tokens SET revoked_at = now() WHERE id = $1 AND app_id = $2 AND revoked_at IS NULL RETURNING jti`,
 		tokenID, appID).Scan(&jti)
 	if err != nil {
 		if err == pgx.ErrNoRows {
-			return nil
+			return "", nil
 		}
-		return err
+		return "", err
 	}
 	tokencache.Invalidate(jti)
-	return nil
+	return jti, nil
 }
 
-func RevokeAllAppTokens(ctx context.Context, pool *db.Pool, appID string) error {
+// RevokeAllAppTokens returns the jtis it revoked.
+func RevokeAllAppTokens(ctx context.Context, pool *db.Pool, appID string) ([]string, error) {
 	rows, err := pool.Query(ctx,
 		`UPDATE zeep_system.app_tokens SET revoked_at = now() WHERE app_id = $1 AND revoked_at IS NULL RETURNING jti`,
 		appID)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer rows.Close()
 
@@ -134,17 +136,17 @@ func RevokeAllAppTokens(ctx context.Context, pool *db.Pool, appID string) error 
 	for rows.Next() {
 		var jti string
 		if err := rows.Scan(&jti); err != nil {
-			return err
+			return nil, err
 		}
 		jtis = append(jtis, jti)
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
 	for _, jti := range jtis {
 		tokencache.Invalidate(jti)
 	}
-	return nil
+	return jtis, nil
 }
 
 func GetAppTokenByJTI(ctx context.Context, pool *db.Pool, jti string) (*AppTokenRow, error) {
@@ -166,4 +168,28 @@ func TouchAppToken(ctx context.Context, pool *db.Pool, jti string) error {
 	_, err := pool.Exec(ctx,
 		`UPDATE zeep_system.app_tokens SET last_used_at = now() WHERE jti = $1`, jti)
 	return err
+}
+
+// LiveAppTokens reports which of the given jtis are active tokens of the app.
+func LiveAppTokens(ctx context.Context, pool *db.Pool, appName string, jtis []string) (map[string]bool, error) {
+	rows, err := pool.Query(ctx,
+		`SELECT t.jti FROM zeep_system.app_tokens t JOIN zeep_system.apps a ON a.id = t.app_id
+		 WHERE a.name = $1 AND t.jti = ANY($2) AND t.revoked_at IS NULL
+		   AND (t.expires_at IS NULL OR t.expires_at > now())`, appName, jtis)
+	if err != nil {
+		return nil, fmt.Errorf("dashboard: live app tokens: %w", err)
+	}
+	defer rows.Close()
+	live := map[string]bool{}
+	for rows.Next() {
+		var jti string
+		if err := rows.Scan(&jti); err != nil {
+			return nil, fmt.Errorf("dashboard: live app tokens: %w", err)
+		}
+		live[jti] = true
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("dashboard: live app tokens: %w", err)
+	}
+	return live, nil
 }

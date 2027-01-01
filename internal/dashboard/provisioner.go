@@ -681,6 +681,32 @@ func provisionZeepSystemOnce(ctx context.Context, pool *db.Pool) error {
 		`CREATE UNIQUE INDEX IF NOT EXISTS ai_build_sessions_edit_in_progress_uidx
 		 ON zeep_system.ai_build_sessions (owner_user_id, target_app_id)
 		 WHERE mode = 'edit' AND status = 'in_progress'`,
+		// Realtime (.specs/features/realtime-channels). Before the triggers
+		// below, which cover both tables.
+		`CREATE TABLE IF NOT EXISTS zeep_system.realtime_config (
+			app_id          UUID    PRIMARY KEY REFERENCES zeep_system.apps(id) ON DELETE CASCADE,
+			enabled         BOOLEAN NOT NULL DEFAULT false,
+			allowed_origins TEXT[]  NOT NULL DEFAULT '{}',
+			quotas          JSONB   NOT NULL DEFAULT '{}'
+		)`,
+		`CREATE TABLE IF NOT EXISTS zeep_system.realtime_rules (
+			id         UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+			app_id     UUID        NOT NULL REFERENCES zeep_system.apps(id) ON DELETE CASCADE,
+			pattern    TEXT        NOT NULL,
+			actions    TEXT[]      NOT NULL,
+			principals TEXT[]      NOT NULL DEFAULT '{}',
+			roles      TEXT[]      NOT NULL DEFAULT '{}',
+			public     BOOLEAN     NOT NULL DEFAULT false,
+			created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_realtime_rules_app_id ON zeep_system.realtime_rules(app_id)`,
+		// Pods serving realtime, by heartbeat. Deliberately without a
+		// state_version trigger: it changes every few seconds.
+		`CREATE TABLE IF NOT EXISTS zeep_system.instances (
+			id        UUID        PRIMARY KEY,
+			bus       TEXT        NOT NULL,
+			last_seen TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`,
 		// Cross-replica state version (multi-replica-consistency). Every pod
 		// keeps apps, tables and system config in memory; each one polls this
 		// single row and reloads when `version` moves. Bumped by triggers, not
@@ -714,6 +740,8 @@ func provisionZeepSystemOnce(ctx context.Context, pool *db.Pool) error {
 		     ('apps',          'INSERT OR UPDATE OR DELETE'),
 		     ('app_tables',    'INSERT OR UPDATE OR DELETE'),
 		     ('system_config', 'INSERT OR UPDATE OR DELETE'),
+		     ('realtime_config', 'INSERT OR UPDATE OR DELETE'),
+		     ('realtime_rules',  'INSERT OR UPDATE OR DELETE'),
 		     ('app_tokens',    'UPDATE OF revoked_at OR DELETE')
 		   ) AS v(tbl, events)
 		   LOOP

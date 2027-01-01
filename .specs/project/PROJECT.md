@@ -34,7 +34,7 @@ Not described as a BaaS anymore. A trustworthy, self-hosted platform for AI-buil
 
 - Competing with Supabase as a cloud BaaS
 - Replacing proper backends for complex domain logic
-- Realtime / subscriptions
+- Realtime table change feed (channels/pub-sub are specified in `.specs/features/realtime-channels/`, issue #176)
 - GraphQL
 - Storage / file uploads
 - Workflow engine
