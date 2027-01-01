@@ -1,6 +1,7 @@
 package realtime
 
 import (
+	"context"
 	"encoding/json"
 	"time"
 )
@@ -118,9 +119,7 @@ func (h *Hub) allow(c *conn, q Quotas, frameType string) verdict {
 		}
 		// A join is announced to the whole channel. The burst lets every
 		// connection of the app come back at once.
-		if frameType == TypeJoin && !h.takeApp(c.app, func(a *appBuckets) bool {
-			return a.joins.take(q.MessagesPerSecond, 2*q.Connections, now)
-		}) {
+		if frameType == TypeJoin && !h.takeJoin(c.app, q, now) {
 			return overAppRate
 		}
 		return allowed
@@ -128,12 +127,40 @@ func (h *Hub) allow(c *conn, q Quotas, frameType string) verdict {
 	if !c.messages.take(rate, rate, now) {
 		return overConnectionRate
 	}
-	if !h.takeApp(c.app, func(a *appBuckets) bool {
-		return a.messages.take(q.MessagesPerSecond, q.MessagesPerSecond, now)
-	}) {
+	if !h.takeMessage(c.app, q, now) {
 		return overAppRate
 	}
 	return allowed
+}
+
+// takeJoin and takeMessage spend from the app's rates, shared by the pods when
+// there is a shared store and by this pod alone if it fails.
+func (h *Hub) takeJoin(app string, q Quotas, now time.Time) bool {
+	rate, burst := q.MessagesPerSecond, 2*q.Connections
+	if h.Shared != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), backendTimeout)
+		defer cancel()
+		ok, err := h.Shared.join(ctx, app, rate, burst)
+		if err == nil {
+			return ok
+		}
+		h.Logf("realtime: app %s: join quota: %v", app, err)
+	}
+	return h.takeApp(app, func(a *appBuckets) bool { return a.joins.take(rate, burst, now) })
+}
+
+func (h *Hub) takeMessage(app string, q Quotas, now time.Time) bool {
+	rate := q.MessagesPerSecond
+	if h.Shared != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), backendTimeout)
+		defer cancel()
+		ok, err := h.Shared.message(ctx, app, rate)
+		if err == nil {
+			return ok
+		}
+		h.Logf("realtime: app %s: message quota: %v", app, err)
+	}
+	return h.takeApp(app, func(a *appBuckets) bool { return a.messages.take(rate, rate, now) })
 }
 
 func (h *Hub) takeApp(app string, take func(*appBuckets) bool) bool {

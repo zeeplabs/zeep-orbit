@@ -60,13 +60,14 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 		revoker   realtime.Revoker = realtime.NopRevoker{}
 	)
 	if cfg.Enabled {
-		bus, presence, closeBus, err := newRealtimeBus(cfg.RedisURL, pool)
+		bus, presence, shared, closeBus, err := newRealtimeBus(cfg.RedisURL, pool)
 		if err != nil {
 			return realtimeParts{}, err
 		}
 		options := realtime.HubOptions{
 			Bus:             bus,
 			Presence:        presence,
+			Shared:          shared,
 			MaxMessageBytes: cfg.MaxMessageBytes,
 			Limits:          realtime.Quotas{Connections: cfg.MaxConnectionsPerApp},
 			Logf:            logf,
@@ -152,11 +153,11 @@ type realtimeParts struct {
 }
 
 // newRealtimeBus returns the bus and presence store of one replica, or those
-// shared through Redis.
-func newRealtimeBus(url string, pool *db.Pool) (realtime.Bus, realtime.Presence, func(), error) {
+// shared through Redis, which also counts the quotas.
+func newRealtimeBus(url string, pool *db.Pool) (realtime.Bus, realtime.Presence, realtime.SharedLimits, func(), error) {
 	if url == "" {
 		bus := realtime.NewMemoryBus(realtimeBusBuffer)
-		return bus, realtime.NewMemoryPresence(), bus.Close, nil
+		return bus, realtime.NewMemoryPresence(), nil, bus.Close, nil
 	}
 	var installation string
 	if pool != nil {
@@ -164,16 +165,16 @@ func newRealtimeBus(url string, pool *db.Pool) (realtime.Bus, realtime.Presence,
 		defer cancel()
 		id, err := dashboard.InstallationID(ctx, pool)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, nil, nil, nil, err
 		}
 		installation = id
 	}
 	bus, err := realtime.NewRedisBus(url, installation, realtimeBusBuffer)
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	presence := realtime.NewRedisPresence(bus)
-	return bus, presence, func() { presence.Close(); bus.Close() }, nil
+	return bus, presence, realtime.NewRedisLimits(presence), func() { presence.Close(); bus.Close() }, nil
 }
 
 // realtimeBusBuffer is how many events may wait for the hub's dispatcher.

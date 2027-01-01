@@ -64,6 +64,8 @@ type HubOptions struct {
 	// Limits are the installation's quotas, per app; zero fields take the
 	// defaults. An app may only lower them.
 	Limits Quotas
+	// Shared enforces the per-app quotas across pods; nil counts per pod.
+	Shared SharedLimits
 	// Logf must never be given payloads, tokens or channel names.
 	Logf func(format string, args ...any)
 }
@@ -186,7 +188,26 @@ func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 	// Accepted by the handler just before Drain or a second pod showed up.
 	draining, crowded := h.draining.Load(), h.crowded.Load()
 	h.mu.Unlock()
+	// The places of the whole installation, once this pod's own allows it.
+	var sharedErr error
+	placed := false
+	if counted && h.Shared != nil {
+		placeCtx, cancelPlace := context.WithTimeout(ctx, backendTimeout)
+		placed, sharedErr = h.Shared.connect(placeCtx, c.app, quota)
+		cancelPlace()
+		if sharedErr != nil {
+			h.Logf("realtime: app %s: connection quota: %v", c.app, sharedErr)
+		}
+	}
 	defer func() {
+		if placed {
+			ctx, cancel := context.WithTimeout(context.Background(), backendTimeout)
+			defer cancel()
+			// A release that fails is healed by the next sync.
+			if err := h.Shared.disconnect(ctx, c.app); err != nil {
+				h.Logf("realtime: app %s: connection quota: %v", c.app, err)
+			}
+		}
 		h.mu.Lock()
 		delete(h.conns, c)
 		if counted {
@@ -214,7 +235,9 @@ func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 		c.shutdown(CloseRestart, "server restarting")
 	case crowded:
 		c.shutdown(CloseUnavailable, "unavailable")
-	case !counted:
+	case sharedErr != nil:
+		c.shutdown(CloseUnavailable, "unavailable")
+	case !counted || h.Shared != nil && !placed:
 		c.shutdown(CloseQuotaExceeded, "too many connections")
 	}
 	if h.admit(ctx, c) && !c.isClosing() {

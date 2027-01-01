@@ -55,7 +55,13 @@ func (h *Hub) sweepPresence() {
 	defer cancel()
 	h.mu.RLock()
 	here := slices.Collect(maps.Keys(h.channels))
+	connections := maps.Clone(h.appConns)
 	h.mu.RUnlock()
+	if h.Shared != nil {
+		if err := h.Shared.sync(ctx, connections); err != nil {
+			h.Logf("realtime: connection quota: %v", err)
+		}
+	}
 	gone, expired, err := h.Presence.(sweeper).sweep(ctx, here)
 	for _, d := range gone {
 		if err := h.announce(ctx, d.appID, d.channel, PresenceLeave, d.Member); err != nil {
