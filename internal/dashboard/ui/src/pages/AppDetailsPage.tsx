@@ -45,6 +45,7 @@ import {
 } from "@/components/ui/select";
 import TableCard from "@/components/TableCard";
 import Webhooks from "@/components/Webhooks";
+import RealtimeTab from "@/components/RealtimeTab";
 import { AppMembersList } from "@/components/patterns/AppMembersList";
 import { AppUsersTab } from "./AppUsersPage";
 import {
@@ -61,7 +62,7 @@ import { parseRedirectAllowlist, redirectAllowlistToText } from "@/lib/redirectA
 import { Notice } from "./settings/builderSettingsParts";
 import { useFormDirtyGuard } from "@/lib/useUnsavedChangesGuard";
 
-const TABS = ["database", "auth", "users", "storage", "api", "webhooks", "tokens", "members", "observability"] as const;
+const TABS = ["database", "auth", "users", "storage", "api", "webhooks", "realtime", "tokens", "members", "observability"] as const;
 
 export default function AppDetailsPage() {
   const { t } = useTranslation();
@@ -98,6 +99,7 @@ export default function AppDetailsPage() {
     { v: "storage", label: t("appForm.tabStorage") },
     { v: "api", label: t("appForm.tabApi") },
     { v: "webhooks", label: t("webhooks.tabLabel") },
+    { v: "realtime", label: t("realtime.tabLabel"), badge: "new" },
     { v: "tokens", label: t("appDetails.tabTokens") },
     { v: "members", label: t("appDetails.tabMembers") },
     { v: "observability", label: t("appDetails.tabObservability"), badge: "soon" },
@@ -181,6 +183,9 @@ export default function AppDetailsPage() {
         </TabsContent>
         <TabsContent value="webhooks" className="mt-0">
           <Webhooks appId={app.id} tables={app.tables} />
+        </TabsContent>
+        <TabsContent value="realtime" className="mt-0">
+          <RealtimeTab appId={app.id} />
         </TabsContent>
         <TabsContent value="tokens" className="mt-0">
           <TokensTab app={app} />

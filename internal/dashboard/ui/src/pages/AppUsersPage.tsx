@@ -30,6 +30,7 @@ import {
 import { EmptyState, DataTable, StatusPill, PhoneInput } from '@/components/patterns'
 import type { Column } from '@/components/patterns'
 import { cn } from '@/lib/utils'
+import AppUserSessionsDrawer from '@/components/AppUserSessionsDrawer'
 import { formatDate } from '@/lib/format'
 
 interface AppUser {
@@ -185,6 +186,7 @@ export function AppUsersTab({ appId }: { appId: string }) {
   const activate = useActivateAppUser()
   const resetSessions = useResetAppUserSessions()
   const [editingUser, setEditingUser] = useState<AppUser | null>(null)
+  const [sessionsUser, setSessionsUser] = useState<AppUser | null>(null)
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -351,6 +353,20 @@ export function AppUsersTab({ appId }: { appId: string }) {
             <Button
               variant="outline"
               size="icon"
+              onClick={() => setSessionsUser(u)}
+              title={t('appUsers.sessions.action')}
+              aria-label={t('appUsers.sessions.action')}
+              className="size-7 rounded-[8px]"
+              style={{
+                borderColor: 'var(--border)',
+                color: 'var(--text-tertiary)',
+              }}
+            >
+              <Icon name="devices" size={12} />
+            </Button>
+            <Button
+              variant="outline"
+              size="icon"
               onClick={() => resetSessions.mutate({ appId: id!, userId: u.id })}
               disabled={resetSessions.isPending}
               title={t('appUsers.resetTitle')}
@@ -463,6 +479,15 @@ export function AppUsersTab({ appId }: { appId: string }) {
             : undefined
         }
       />
+
+      {sessionsUser && (
+        <AppUserSessionsDrawer
+          appId={id!}
+          userId={sessionsUser.id}
+          email={sessionsUser.email}
+          onClose={() => setSessionsUser(null)}
+        />
+      )}
 
       {editingUser && (
         <EditUserDrawer
