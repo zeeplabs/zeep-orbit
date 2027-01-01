@@ -127,13 +127,18 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 		},
 		Logf: logf,
 	})
-	return realtimeParts{handler: handler, revoker: revoker, close: closeHub}
+	limits := realtime.Quotas{Connections: cfg.MaxConnectionsPerApp, MessageBytes: cfg.MaxMessageBytes}.WithDefaults()
+	status := func() dashboard.RealtimeStatus {
+		return dashboard.RealtimeStatus{Enabled: cfg.Enabled, Available: available != nil && available(), Limits: limits}
+	}
+	return realtimeParts{handler: handler, revoker: revoker, close: closeHub, status: status}
 }
 
 type realtimeParts struct {
 	handler http.Handler
 	revoker realtime.Revoker
 	close   func(context.Context)
+	status  func() dashboard.RealtimeStatus
 }
 
 // realtimeBusBuffer is how many events may wait for the hub's dispatcher.

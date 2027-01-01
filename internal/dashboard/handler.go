@@ -42,6 +42,8 @@ type Handler struct {
 	logger *zap.Logger
 	// revoker is nil until SetRevoker: realtime off.
 	revoker realtime.Revoker
+	// realtimeStatus is nil until SetRealtimeStatus.
+	realtimeStatus func() RealtimeStatus
 }
 
 // Logger returns the Handler's configured logger — used by internal/mcpserver

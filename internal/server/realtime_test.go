@@ -387,3 +387,33 @@ func aloneInDatabase(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// The dashboard API is registered, behind the login, and told what the
+// installation can do (RT-03).
+func TestRealtimeDashboardWiring(t *testing.T) {
+	ts := realtimeServer(t, RealtimeConfig{Enabled: true})
+	for _, route := range []string{"GET /realtime", "PUT /realtime", "GET /realtime/templates", "GET /realtime/rules",
+		"POST /realtime/rules", "PUT /realtime/rules/x", "DELETE /realtime/rules/x"} {
+		method, path, _ := strings.Cut(route, " ")
+		req, _ := http.NewRequest(method, ts.URL+"/dashboard/api/apps/x"+path, strings.NewReader("{}"))
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusUnauthorized {
+			t.Errorf("%s without a session: %d", route, resp.StatusCode)
+		}
+	}
+
+	off := newRealtimeHandler(RealtimeConfig{}, realtimeRegistry(), nil, zap.NewNop()).status()
+	if off.Enabled || off.Available || off.Limits.Connections != 1000 {
+		t.Errorf("off: %+v", off)
+	}
+	parts := newRealtimeHandler(RealtimeConfig{Enabled: true, MaxConnectionsPerApp: 7, MaxMessageBytes: 1 << 19}, realtimeRegistry(), nil, zap.NewNop())
+	defer parts.close(context.Background())
+	on := parts.status()
+	if !on.Enabled || !on.Available || on.Limits.Connections != 7 || on.Limits.MessageBytes != 1<<19 || on.Limits.MessagesPerSecond != 100 {
+		t.Errorf("on: %+v", on)
+	}
+}

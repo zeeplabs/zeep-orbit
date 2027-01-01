@@ -65,6 +65,30 @@ func SaveRealtimeSettings(ctx context.Context, pool *db.Pool, appID string, s Re
 	return nil
 }
 
+// RealtimePatch changes the settings that are set; nil keeps the stored value.
+type RealtimePatch struct {
+	Enabled        *bool
+	AllowedOrigins *[]string
+	Quotas         json.RawMessage
+}
+
+// UpdateRealtimeSettings applies a patch in one statement, so two admins
+// changing different settings do not undo each other.
+func UpdateRealtimeSettings(ctx context.Context, pool *db.Pool, appID string, p RealtimePatch) error {
+	if _, err := pool.Exec(ctx,
+		`INSERT INTO zeep_system.realtime_config AS c (app_id, enabled, allowed_origins, quotas)
+		 VALUES ($1, COALESCE($2::boolean, false), COALESCE($3::text[], '{}'), COALESCE($4::jsonb, '{}'))
+		 ON CONFLICT (app_id) DO UPDATE SET
+		   enabled = COALESCE($2::boolean, c.enabled),
+		   allowed_origins = COALESCE($3::text[], c.allowed_origins),
+		   quotas = COALESCE($4::jsonb, c.quotas)`,
+		appID, p.Enabled, p.AllowedOrigins, p.Quotas,
+	); err != nil {
+		return fmt.Errorf("dashboard: update realtime settings: %w", err)
+	}
+	return nil
+}
+
 const realtimeRuleColumns = `id, app_id, pattern, actions, principals, roles, public`
 
 func scanRealtimeRule(rows pgx.Rows) (appID string, r RealtimeRule, err error) {

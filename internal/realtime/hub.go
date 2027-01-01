@@ -123,7 +123,7 @@ func NewHub(o HubOptions) *Hub {
 		o.DrainSpread = defaultDrainSpread
 	}
 	o.Limits.MessageBytes = o.MaxMessageBytes
-	o.Limits = o.Limits.orDefaults()
+	o.Limits = o.Limits.WithDefaults()
 	h := &Hub{HubOptions: o, appConns: map[string]int{}, appRates: map[string]*bucket{}, done: make(chan struct{}), conns: map[*conn]struct{}{}, channels: map[topic]map[*conn]bool{}}
 	go h.dispatchLoop()
 	go h.every(o.SweepInterval, h.sweep)

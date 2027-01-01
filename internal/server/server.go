@@ -121,6 +121,7 @@ func New(reg *registry.Registry, pool *db.Pool, port int, opts ...Option) (*Serv
 	builderH := dashboard.NewBuilderHandler(pool, builderCfg)
 	rt := newRealtimeHandler(o.realtime, reg, pool, logger)
 	dashH.SetRevoker(rt.revoker)
+	dashH.SetRealtimeStatus(rt.status)
 	r := newRouter(reg, h, pool, logger, dashH, githubConfigH, githubTemplatesH, frontendAppsH, deployProviderH, builderH, rt)
 
 	s := &Server{
@@ -344,6 +345,13 @@ func newRouter(reg *registry.Registry, h *Handler, pool *db.Pool, logger *zap.Lo
 		r.With(dashboard.RequireAuth(pool)).Delete("/api/apps/{id}/webhooks/{webhookId}/mappings/{mappingId}", dashH.DeleteEventMapping)
 		r.With(dashboard.RequireAuth(pool)).Post("/api/apps/{id}/webhooks/{webhookId}/activate", dashH.ActivateWebhook)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/webhooks/{webhookId}/deliveries", dashH.ListWebhookDeliveries)
+		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/realtime", dashH.GetRealtime)
+		r.With(dashboard.RequireAuth(pool)).Put("/api/apps/{id}/realtime", dashH.UpdateRealtime)
+		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/realtime/templates", dashH.ListRealtimeTemplates)
+		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/realtime/rules", dashH.ListRealtimeRules)
+		r.With(dashboard.RequireAuth(pool)).Post("/api/apps/{id}/realtime/rules", dashH.CreateRealtimeRule)
+		r.With(dashboard.RequireAuth(pool)).Put("/api/apps/{id}/realtime/rules/{ruleId}", dashH.UpdateRealtimeRule)
+		r.With(dashboard.RequireAuth(pool)).Delete("/api/apps/{id}/realtime/rules/{ruleId}", dashH.DeleteRealtimeRule)
 		r.With(dashboard.RequireAuth(pool)).Get("/api/apps/{id}/tables/{table}/policies", dashH.ListTablePolicies)
 		r.With(dashboard.RequireAuth(pool)).Post("/api/apps/{id}/tables/{table}/policies", dashH.CreateTablePolicy)
 		r.With(dashboard.RequireAuth(pool)).Put("/api/apps/{id}/tables/{table}/policies/{policyId}", dashH.UpdateTablePolicy)

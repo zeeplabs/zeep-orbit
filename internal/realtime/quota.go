@@ -30,8 +30,8 @@ func (q *Quotas) fields() []*int {
 		&q.ChannelsPerConnection, &q.PresenceBytes, &q.MessageBytes}
 }
 
-// orDefaults fills the unset limits.
-func (q Quotas) orDefaults() Quotas {
+// WithDefaults fills the unset limits.
+func (q Quotas) WithDefaults() Quotas {
 	d := defaultQuotas
 	for i, v := range q.fields() {
 		if *v <= 0 {

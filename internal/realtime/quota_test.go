@@ -11,13 +11,13 @@ import (
 )
 
 func TestQuotas(t *testing.T) {
-	d := Quotas{}.orDefaults()
+	d := Quotas{}.WithDefaults()
 	want := Quotas{Connections: 1000, MessagesPerSecond: 100, ConnectionMessagesPerSecond: 10,
 		ChannelsPerConnection: 20, PresenceBytes: 2048, MessageBytes: 65536}
 	if d != want {
 		t.Fatalf("defaults %+v", d)
 	}
-	if got := (Quotas{Connections: 5}).orDefaults(); got.Connections != 5 || got.MessagesPerSecond != 100 {
+	if got := (Quotas{Connections: 5}).WithDefaults(); got.Connections != 5 || got.MessagesPerSecond != 100 {
 		t.Fatalf("partial %+v", got)
 	}
 	// An app lowers, never raises; anything else keeps the ceiling.
