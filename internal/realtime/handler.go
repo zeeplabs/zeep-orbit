@@ -5,12 +5,12 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
-	"encoding/json"
 	"net"
 	"net/http"
 	"runtime/debug"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/coder/websocket"
@@ -87,7 +87,8 @@ type Options struct {
 
 type handler struct {
 	Options
-	pending *pendingLimiter
+	pending   *pendingLimiter
+	proxyHint sync.Once
 }
 
 // NewHandler serves GET /{app}/_realtime.
@@ -144,6 +145,12 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "realtime is unavailable", http.StatusServiceUnavailable)
 		return
 	}
+	if h.TrustedProxyHops == 0 && r.Header.Get("X-Forwarded-For") != "" {
+		h.proxyHint.Do(func() {
+			h.Logf("realtime: request has X-Forwarded-For but REALTIME_TRUSTED_PROXY_HOPS is 0: " +
+				"behind a proxy all clients share one limit of pending connections")
+		})
+	}
 	release, ok := h.pending.acquire(clientIP(r, h.TrustedProxyHops))
 	if !ok {
 		http.Error(w, "too many pending connections", http.StatusTooManyRequests)
@@ -183,6 +190,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_ = c.Close(websocket.StatusPolicyViolation, "subprotocol "+Subprotocol+" required")
 		return
 	}
+	// Small until authenticated: a token needs little.
 	c.SetReadLimit(int64(h.MaxMessageBytes) + headerAllowance)
 
 	// The connection outlives the request context.
@@ -195,6 +203,9 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	release()
+	// A text payload arrives JSON escaped, up to six times its size; the
+	// payload itself is checked after decoding.
+	c.SetReadLimit(6*int64(h.MaxMessageBytes) + headerAllowance)
 
 	s := Session{ConnectionID: newConnectionID(), App: app, Identity: *identity, Origin: r.Header.Get("Origin")}
 	s.Stale = func() bool {
@@ -261,7 +272,7 @@ const writeTimeout = 10 * time.Second
 func writeMessage(ctx context.Context, c *websocket.Conn, m ServerMessage) error {
 	ctx, cancel := context.WithTimeout(ctx, writeTimeout)
 	defer cancel()
-	frame, err := json.Marshal(m)
+	frame, err := encodeJSON(m)
 	if err != nil {
 		return err
 	}

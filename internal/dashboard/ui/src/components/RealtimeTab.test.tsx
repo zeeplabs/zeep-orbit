@@ -100,6 +100,14 @@ describe('RealtimeTab', () => {
     })
   })
 
+  // A stored quota above a lowered installation limit must not block saving.
+  test('untouched quotas are not sent', async () => {
+    renderTab()
+    const user = userEvent.setup()
+    await user.click(screen.getByRole('button', { name: /^save$/i }))
+    expect(update).toHaveBeenCalledWith({ enabled: true, allowed_origins: ['https://app.example.com'] })
+  })
+
   test('turning realtime off asks first, because it closes connections', async () => {
     renderTab()
     const user = userEvent.setup()

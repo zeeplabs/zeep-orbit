@@ -138,3 +138,15 @@ func TestSessionsRejectTokenWithoutSessionID(t *testing.T) {
 		t.Fatalf("status %d, want 401", rec.Code)
 	}
 }
+
+// A malformed id matches nothing and does not fail the whole check.
+func TestLiveSessionsIgnoresMalformedIDs(t *testing.T) {
+	s := openSession(t, "register", map[string]any{"email": "sessions-live@test.com", "password": "pass"})
+	live, err := LiveSessions(context.Background(), testPool, testSchema, []string{"not-a-uuid", "", s.id})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(live) != 1 || live[s.id] == "" {
+		t.Fatalf("live = %v", live)
+	}
+}

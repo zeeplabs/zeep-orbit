@@ -82,6 +82,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/aminhaapp/tarefas
 | **Soft Delete**        | Toggle configurável de eliminação lógica (definições do dashboard) |
 | **Retenção e Purga**   | Job em background elimina definitivamente registos soft-deleted fora da janela de retenção (desligado por omissão, auditado) |
 | **Retenção de linhas por tabela** | Por tabela, elimina linhas cuja coluna de data (ex.: `created_at`) ultrapassou N dias, com condição literal opcional — job no servidor, em lotes e seguro com várias réplicas, com registo de execução que nunca guarda dados das linhas (dashboard + MCP) |
+| **Canais Realtime**    | Desligado por predefinição. Pub/sub via WebSocket com presença e mensagens direcionadas, autorizado por regras de canal por app; revogar o acesso fecha a ligação. Por enquanto só com uma réplica |
 | **Timeout de Query**   | `statement_timeout` global nas queries de dados das aplicações (por omissão 30s, `0` desliga) |
 | **Rate Limiting**      | Sliding window por aplicação e por IP (RPM configurável) |
 | **Armazenamento de Ficheiros** | Armazenamento S3-compatível por aplicação (DO Spaces, AWS, MinIO) |

@@ -220,6 +220,18 @@ type delivery struct {
 	Data    *string `json:"data,omitempty"`
 }
 
+// encodeJSON encodes a frame without escaping <, > and &, which would make
+// some payloads six times bigger.
+func encodeJSON(v any) ([]byte, error) {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	if err := e.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(b.Bytes(), []byte("\n")), nil
+}
+
 // EncodeDelivery builds the frame a subscriber receives. A text publish stays
 // a text frame and a binary one stays binary. The caller encodes once and
 // writes the same bytes to every subscriber.
@@ -229,7 +241,7 @@ func EncodeDelivery(channel string, from Sender, payload []byte, isBinary bool) 
 		text := string(payload)
 		d.Data = &text
 	}
-	header, err := json.Marshal(d)
+	header, err := encodeJSON(d)
 	if err != nil {
 		return false, nil, fmt.Errorf("realtime: encode delivery: %w", err)
 	}

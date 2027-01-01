@@ -82,6 +82,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/miapp/tareas
 | **Soft Delete**        | Toggle configurable de eliminación lógica (settings del dashboard) |
 | **Retención y Purga**  | Job en background elimina definitivamente filas soft-deleted fuera de la ventana de retención (apagado por defecto, auditado) |
 | **Retención de filas por tabla** | Por tabla, elimina filas cuya columna de fecha (p. ej. `created_at`) supera N días, con condición literal opcional — job en el servidor, por lotes y seguro con varias réplicas, con registro de ejecución que nunca guarda datos de las filas (dashboard + MCP) |
+| **Canales Realtime**   | Desactivado por defecto. Pub/sub por WebSocket con presencia y mensajes dirigidos, autorizado por reglas de canal por app; revocar el acceso cierra la conexión. Por ahora solo con una réplica |
 | **Timeout de Query**   | `statement_timeout` global en las queries de datos de las apps (por defecto 30s, `0` lo desactiva) |
 | **Rate Limiting**      | Sliding window por app y por IP (RPM configurable)       |
 | **Almacenamiento de archivos** | Almacenamiento S3-compatible por app (DO Spaces, AWS, MinIO) |

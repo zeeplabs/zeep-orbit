@@ -16,6 +16,8 @@ import (
 )
 
 type hubFixture struct {
+	// onAuth runs before each token check; set it before sending the token.
+	onAuth func(context.Context, string)
 	t      *testing.T
 	srv    *httptest.Server
 	bus    *MemoryBus
@@ -87,9 +89,14 @@ func newHubFixture(t *testing.T, o HubOptions) *hubFixture {
 		App: func(name string) ([]byte, *AppConfig, bool) {
 			return []byte(*f.secret.Load()), f.config.Load(), (name == "app1" || name == "app2") && !f.gone.Load()
 		},
-		Authenticate: func(_ context.Context, _ []byte, token string) (Identity, error) { return tokens(token) },
-		Serve:        hub.Serve,
-		Available:    hub.Available,
+		Authenticate: func(ctx context.Context, _ []byte, token string) (Identity, error) {
+			if f.onAuth != nil {
+				f.onAuth(ctx, token)
+			}
+			return tokens(token)
+		},
+		Serve:     hub.Serve,
+		Available: hub.Available,
 	})
 	f.srv = httptest.NewServer(handler)
 	t.Cleanup(f.srv.Close)

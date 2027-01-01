@@ -4199,7 +4199,9 @@ export interface RealtimeSettings {
 
 // Every key is sent: the server replaces what is present, so an empty list or
 // object is how a value gets cleared.
-export type RealtimeSettingsInput = Pick<RealtimeSettings, 'enabled' | 'allowed_origins' | 'quotas'>
+// An omitted key keeps what is stored.
+export type RealtimeSettingsInput = Pick<RealtimeSettings, 'enabled' | 'allowed_origins'> &
+  Partial<Pick<RealtimeSettings, 'quotas'>>
 
 export type RealtimeAction = 'join' | 'publish' | 'subscribe'
 export type RealtimePrincipal = 'user' | 'service'

@@ -82,6 +82,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/meu-app/tarefas
 | **Soft Delete**         | Exclusão lógica configurável (toggle nas configurações)  |
 | **Retenção e Purge**    | Job em background remove definitivamente registros soft-deleted fora da janela de retenção (desligado por padrão, auditado) |
 | **Retenção de linhas por tabela** | Por tabela, apaga linhas cuja coluna de data (ex.: `created_at`) passou de N dias, com condição literal opcional — job no servidor, em lotes e seguro com várias réplicas, com log de execução que nunca guarda dado das linhas (dashboard + MCP) |
+| **Canais Realtime**    | Desligado por padrão. Pub/sub via WebSocket com presença e mensagens direcionadas, autorizado por regras de canal por app; revogar o acesso fecha a conexão. Por enquanto só com uma réplica |
 | **Timeout de Query**    | `statement_timeout` global nas queries de dados dos apps (padrão 30s, `0` desliga) |
 | **Rate Limiting**       | Limite por app, por IP com janela deslizante (RPM)       |
 | **Armazenamento S3**    | Storage S3-compatível por app (DO Spaces, AWS, MinIO)    |

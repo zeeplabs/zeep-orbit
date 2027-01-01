@@ -82,7 +82,7 @@ type Hub struct {
 	appConns map[string]int
 
 	rateMu   sync.Mutex
-	appRates map[string]*bucket
+	appRates map[string]*appBuckets
 
 	// channels holds the local members of each channel; the value is whether
 	// the member subscribed to its messages.
@@ -124,7 +124,7 @@ func NewHub(o HubOptions) *Hub {
 	}
 	o.Limits.MessageBytes = o.MaxMessageBytes
 	o.Limits = o.Limits.WithDefaults()
-	h := &Hub{HubOptions: o, appConns: map[string]int{}, appRates: map[string]*bucket{}, done: make(chan struct{}), conns: map[*conn]struct{}{}, channels: map[topic]map[*conn]bool{}}
+	h := &Hub{HubOptions: o, appConns: map[string]int{}, appRates: map[string]*appBuckets{}, done: make(chan struct{}), conns: map[*conn]struct{}{}, channels: map[topic]map[*conn]bool{}}
 	go h.dispatchLoop()
 	go h.every(o.SweepInterval, h.sweep)
 	go h.every(o.ReconcileInterval, h.reconcile)
@@ -235,12 +235,12 @@ func (h *Hub) handle(ctx context.Context, c *conn, isBinary bool, frame []byte) 
 
 	m, err := DecodeClient(isBinary, frame, h.MaxMessageBytes)
 	// An invalid frame is charged too.
-	if !h.allow(c, quotas, m.Type) {
+	if v := h.allow(c, quotas, m.Type); v != allowed {
 		ref := m.Ref
 		if err != nil {
 			ref = peekRef(isBinary, frame)
 		}
-		h.overQuota(c, ref)
+		h.overQuota(c, ref, v)
 		return
 	}
 	if err != nil {
@@ -308,6 +308,9 @@ func (h *Hub) join(ctx context.Context, c *conn, policy Policy, quotas Quotas, m
 	if len(m.Presence) > 0 {
 		member.State = m.Presence
 	}
+	if err := h.snapshotFits(ctx, c.app, m.Channel, member); err != nil {
+		return err
+	}
 
 	// Receive before reading the snapshot, so no change falls in between. A
 	// client may therefore see an event before "joined": it must apply
@@ -372,9 +375,21 @@ func (h *Hub) publish(ctx context.Context, c *conn, policy Policy, m ClientMessa
 			return refusal(CodeTargetNotFound)
 		}
 	}
+	// From the authenticated connection, never from the frame.
+	from := Sender{ConnectionID: c.id, SessionID: c.sid, UserID: p.UserID, Principal: p.Kind}
+	// Control characters grow up to six times in a text frame; one that does
+	// not fit a queue would disconnect every subscriber.
+	if !m.Binary && 6*len(m.Payload) > h.QueueBytes/2 {
+		_, frame, err := EncodeDelivery(m.Channel, from, m.Payload, false)
+		if err != nil {
+			return err
+		}
+		if len(frame) > h.QueueBytes/2 {
+			return refusal(CodePayloadTooLarge)
+		}
+	}
 	if err := h.Bus.Publish(ctx, c.app, m.Channel, Envelope{
-		// From the authenticated connection, never from the frame.
-		From: Sender{ConnectionID: c.id, SessionID: c.sid, UserID: p.UserID, Principal: p.Kind},
+		From: from,
 		To:   m.To, Self: m.Self, Binary: m.Binary, Payload: m.Payload,
 	}); err != nil {
 		return err
@@ -401,6 +416,13 @@ func (h *Hub) updatePresence(ctx context.Context, c *conn, policy Policy, quotas
 	if !ValidState(m.State, quotas.PresenceBytes) {
 		return refusal(CodePayloadTooLarge)
 	}
+	if len(m.State) > len(member.State) {
+		grown := member
+		grown.State = m.State
+		if err := h.snapshotFits(ctx, c.app, m.Channel, grown); err != nil {
+			return err
+		}
+	}
 	updated, ok, err := h.Presence.Update(ctx, c.app, m.Channel, c.id, m.State)
 	if err != nil {
 		return err
@@ -414,10 +436,36 @@ func (h *Hub) updatePresence(ctx context.Context, c *conn, policy Policy, quotas
 	return h.announce(ctx, c.app, m.Channel, PresenceUpdate, updated)
 }
 
+// memberOverhead bounds the encoded size of a member without its state.
+const memberOverhead = 256
+
+// snapshotFits refuses a member that would make the channel's "joined"
+// snapshot too big for a queue, which would disconnect whoever joins next.
+// Concurrent joins may overshoot, hence only half of the queue.
+func (h *Hub) snapshotFits(ctx context.Context, app, channel string, member Member) error {
+	members, err := h.Presence.List(ctx, app, channel)
+	if err != nil {
+		return err
+	}
+	size := memberOverhead + len(member.State)
+	for _, m := range members {
+		if m.ConnectionID != member.ConnectionID {
+			size += memberOverhead + len(m.State)
+		}
+	}
+	if size > h.QueueBytes/2 {
+		return refusal(CodeQuotaExceeded)
+	}
+	return nil
+}
+
 // renew accepts a new token of the same identity and applies what it now
 // allows. Anything else ends the connection.
 func (h *Hub) renew(ctx context.Context, c *conn, token string) {
-	id, err := c.session.Reauthenticate(ctx, token)
+	// Bounded: the connection's operations wait on this.
+	authCtx, cancel := context.WithTimeout(ctx, backendTimeout)
+	defer cancel()
+	id, err := c.session.Reauthenticate(authCtx, token)
 	old := c.session.Identity
 	if err != nil || id.Principal.Kind != old.Principal.Kind || id.Principal.UserID != old.Principal.UserID ||
 		id.SessionID != old.SessionID || id.TokenID != old.TokenID {
@@ -535,7 +583,7 @@ func (h *Hub) dispatch(e Event) {
 
 func encodeEvent(channel string, env *Envelope) (websocket.MessageType, []byte, error) {
 	if env.Presence != nil {
-		frame, err := json.Marshal(ServerMessage{Type: TypePresence, Channel: channel, Event: env.Presence.Event, Member: &env.Presence.Member})
+		frame, err := encodeJSON(ServerMessage{Type: TypePresence, Channel: channel, Event: env.Presence.Event, Member: &env.Presence.Member})
 		return websocket.MessageText, frame, err
 	}
 	isBinary, frame, err := EncodeDelivery(channel, env.From, env.Payload, env.Binary)
@@ -553,7 +601,7 @@ func (h *Hub) recoverConn(c *conn) {
 }
 
 func (c *conn) reply(m ServerMessage) {
-	frame, err := json.Marshal(m)
+	frame, err := encodeJSON(m)
 	if err != nil {
 		c.hub.Logf("realtime: app %s: encode reply: %v", c.app, err)
 		return

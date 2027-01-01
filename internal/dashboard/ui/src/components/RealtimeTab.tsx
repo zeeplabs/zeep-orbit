@@ -93,7 +93,9 @@ function SettingsForm({ appId, settings }: { appId: string; settings: RealtimeSe
       await update.mutateAsync({
         enabled: form.enabled,
         allowed_origins: form.origins.split('\n').map((o) => o.trim()).filter(Boolean),
-        quotas,
+        // Sent only when edited: a stored value above a since-lowered limit
+        // would otherwise be refused and block any other change.
+        ...(REALTIME_QUOTA_KEYS.some((k) => form.quotas[k] !== initial.quotas[k]) && { quotas }),
       })
       markSaved()
       toast.success(t('realtime.saved'))

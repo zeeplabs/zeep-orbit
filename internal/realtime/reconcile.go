@@ -47,7 +47,10 @@ func (h *Hub) reconcile() {
 }
 
 func (h *Hub) reconcileConn(c *conn) {
-	c.opMu.Lock()
+	// A busy connection is left for the next round, so it delays no other.
+	if !c.opMu.TryLock() {
+		return
+	}
 	defer c.opMu.Unlock()
 	if c.isClosing() {
 		return

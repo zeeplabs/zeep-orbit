@@ -93,32 +93,65 @@ func (h *Hub) quotasOf(c *conn, cfg *AppConfig) Quotas {
 	return c.quotas
 }
 
+// verdict says whether a frame may be processed and, if not, whose limit
+// refused it: only the connection's own counts towards disconnecting it.
+type verdict int
+
+const (
+	allowed verdict = iota
+	overConnectionRate
+	overAppRate
+)
+
+// appBuckets are the rates the connections of one app share.
+type appBuckets struct{ messages, joins bucket }
+
 // allow charges one client frame. Publishing and presence updates fan out, so
 // they count against the connection and the app; anything else against a
 // bucket that lets a client join all its channels at once.
-func (h *Hub) allow(c *conn, q Quotas, frameType string) bool {
+func (h *Hub) allow(c *conn, q Quotas, frameType string) verdict {
 	now := time.Now()
 	rate := q.ConnectionMessagesPerSecond
 	if frameType != TypePublish && frameType != TypePresenceUpdate {
-		return c.control.take(rate, 2*q.ChannelsPerConnection+rate, now)
+		if !c.control.take(rate, 2*q.ChannelsPerConnection+rate, now) {
+			return overConnectionRate
+		}
+		// A join is announced to the whole channel. The burst lets every
+		// connection of the app come back at once.
+		if frameType == TypeJoin && !h.takeApp(c.app, func(a *appBuckets) bool {
+			return a.joins.take(q.MessagesPerSecond, 2*q.Connections, now)
+		}) {
+			return overAppRate
+		}
+		return allowed
 	}
 	if !c.messages.take(rate, rate, now) {
-		return false
+		return overConnectionRate
 	}
-	h.rateMu.Lock()
-	defer h.rateMu.Unlock()
-	app := h.appRates[c.app]
-	if app == nil {
-		app = &bucket{}
-		h.appRates[c.app] = app
+	if !h.takeApp(c.app, func(a *appBuckets) bool {
+		return a.messages.take(q.MessagesPerSecond, q.MessagesPerSecond, now)
+	}) {
+		return overAppRate
 	}
-	return app.take(q.MessagesPerSecond, q.MessagesPerSecond, now)
+	return allowed
 }
 
-// overQuota refuses a frame, and closes a client that keeps sending.
-func (h *Hub) overQuota(c *conn, ref string) {
+func (h *Hub) takeApp(app string, take func(*appBuckets) bool) bool {
+	h.rateMu.Lock()
+	defer h.rateMu.Unlock()
+	buckets := h.appRates[app]
+	if buckets == nil {
+		buckets = &appBuckets{}
+		h.appRates[app] = buckets
+	}
+	return take(buckets)
+}
+
+// overQuota refuses a frame, and closes a client that keeps exceeding its own
+// rate.
+func (h *Hub) overQuota(c *conn, ref string, v verdict) {
 	c.reply(ServerMessage{Type: TypeError, Ref: ref, Code: CodeQuotaExceeded})
-	if !c.refusals.take(1, maxQuotaRefusals, time.Now()) {
+	if v == overConnectionRate && !c.refusals.take(1, maxQuotaRefusals, time.Now()) {
 		c.shutdown(CloseQuotaExceeded, "quota exceeded")
 	}
 }

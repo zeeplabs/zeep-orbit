@@ -84,6 +84,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/myapp/tasks
 | **Soft Delete**        | Configurable soft delete toggle (dashboard settings)     |
 | **Retention & Purge**  | Background job hard-deletes soft-deleted rows past the retention window (off by default, audit-logged) |
 | **Per-Table Row Retention** | Per table, delete rows whose timestamp column (e.g. `created_at`) is older than N days, with an optional literal condition — server-side job, batched and replica-safe, with a run log that never stores row data (dashboard + MCP) |
+| **Realtime Channels**  | Off by default. WebSocket pub/sub with presence and directed messages, authorized by per-app channel rules; revoking access closes the connection. Single replica only for now |
 | **Query Timeout**      | Global `statement_timeout` on app data-plane queries (default 30s, `0` disables) |
 | **Rate Limiting**      | Per-app, per-IP sliding window (configurable RPM)        |
 | **File Storage**       | Per-app S3-compatible storage (DO Spaces, AWS, MinIO)    |

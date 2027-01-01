@@ -13,6 +13,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/zeeplabs/zeep-orbit/internal/db"
 )
 
@@ -177,12 +178,19 @@ func touchSession(ctx context.Context, pool *db.Pool, schema, sessionID string) 
 }
 
 // LiveSessions returns, of the given session ids, those not expired whose user
-// is active, mapped to that user. Ids are compared as text, so a malformed one
-// simply matches nothing.
+// is active, mapped to that user. A malformed id simply matches nothing.
 func LiveSessions(ctx context.Context, pool *db.Pool, schema string, sessionIDs []string) (map[string]string, error) {
+	// Compared as uuid, so the primary key index is used.
+	ids := make([]pgtype.UUID, 0, len(sessionIDs))
+	for _, s := range sessionIDs {
+		var id pgtype.UUID
+		if id.Scan(s) == nil && id.Valid {
+			ids = append(ids, id)
+		}
+	}
 	rows, err := pool.Query(ctx, fmt.Sprintf(
 		`SELECT s.id::text, s.user_id::text FROM %q."_auth_sessions" s JOIN %q."_auth_users" u ON u.id = s.user_id
-		 WHERE s.id::text = ANY($1) AND s.expires_at > now() AND u.active`, schema, schema), sessionIDs)
+		 WHERE s.id = ANY($1) AND s.expires_at > now() AND u.active`, schema, schema), ids)
 	if err != nil {
 		return nil, fmt.Errorf("auth: live sessions: %w", err)
 	}
