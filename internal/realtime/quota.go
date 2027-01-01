@@ -1,0 +1,124 @@
+package realtime
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// Quotas are the limits of one app.
+type Quotas struct {
+	// Connections and MessagesPerSecond are per app and per pod.
+	Connections                 int `json:"connections"`
+	MessagesPerSecond           int `json:"messages_per_second"`
+	ConnectionMessagesPerSecond int `json:"connection_messages_per_second"`
+	ChannelsPerConnection       int `json:"channels_per_connection"`
+	PresenceBytes               int `json:"presence_bytes"`
+	MessageBytes                int `json:"message_bytes"`
+}
+
+var defaultQuotas = Quotas{
+	Connections:                 1000,
+	MessagesPerSecond:           100,
+	ConnectionMessagesPerSecond: 10,
+	ChannelsPerConnection:       20,
+	PresenceBytes:               2048,
+	MessageBytes:                defaultMaxMessageBytes,
+}
+
+func (q *Quotas) fields() []*int {
+	return []*int{&q.Connections, &q.MessagesPerSecond, &q.ConnectionMessagesPerSecond,
+		&q.ChannelsPerConnection, &q.PresenceBytes, &q.MessageBytes}
+}
+
+// orDefaults fills the unset limits.
+func (q Quotas) orDefaults() Quotas {
+	d := defaultQuotas
+	for i, v := range q.fields() {
+		if *v <= 0 {
+			*v = *d.fields()[i]
+		}
+	}
+	return q
+}
+
+// lower applies an app's stored quotas. An app may only lower the
+// installation's: a value that is missing, not positive or above is ignored,
+// and so is an unreadable document.
+func (q Quotas) lower(raw json.RawMessage) Quotas {
+	var app Quotas
+	if len(raw) == 0 || json.Unmarshal(raw, &app) != nil {
+		return q
+	}
+	for i, v := range q.fields() {
+		if own := *app.fields()[i]; own > 0 && own < *v {
+			*v = own
+		}
+	}
+	return q
+}
+
+// bucket is a token bucket, starting full. Callers serialize access.
+type bucket struct {
+	tokens float64
+	last   time.Time
+}
+
+// take spends one token of a bucket refilled at rate per second and holding at
+// most burst. Both may change between calls, as an app's quotas do.
+func (b *bucket) take(rate, burst int, now time.Time) bool {
+	if b.last.IsZero() {
+		b.tokens = float64(burst)
+	} else {
+		b.tokens += now.Sub(b.last).Seconds() * float64(rate)
+	}
+	b.last = now
+	b.tokens = min(b.tokens, float64(burst))
+	if b.tokens < 1 {
+		return false
+	}
+	b.tokens--
+	return true
+}
+
+// maxQuotaRefusals is how many rate refusals a connection may collect, one
+// being forgiven each second, before it is closed.
+const maxQuotaRefusals = 100
+
+// quotasOf returns the limits a connection lives under. The caller holds
+// c.opMu.
+func (h *Hub) quotasOf(c *conn, cfg *AppConfig) Quotas {
+	if cfg != c.quotasFor {
+		c.quotasFor, c.quotas = cfg, h.Limits.lower(cfg.Quotas)
+	}
+	return c.quotas
+}
+
+// allow charges one client frame. Publishing and presence updates fan out, so
+// they count against the connection and the app; anything else against a
+// bucket that lets a client join all its channels at once.
+func (h *Hub) allow(c *conn, q Quotas, frameType string) bool {
+	now := time.Now()
+	rate := q.ConnectionMessagesPerSecond
+	if frameType != TypePublish && frameType != TypePresenceUpdate {
+		return c.control.take(rate, 2*q.ChannelsPerConnection+rate, now)
+	}
+	if !c.messages.take(rate, rate, now) {
+		return false
+	}
+	h.rateMu.Lock()
+	defer h.rateMu.Unlock()
+	app := h.appRates[c.app]
+	if app == nil {
+		app = &bucket{}
+		h.appRates[c.app] = app
+	}
+	return app.take(q.MessagesPerSecond, q.MessagesPerSecond, now)
+}
+
+// overQuota refuses a frame, and closes a client that keeps sending.
+func (h *Hub) overQuota(c *conn, ref string) {
+	c.reply(ServerMessage{Type: TypeError, Ref: ref, Code: CodeQuotaExceeded})
+	if !c.refusals.take(1, maxQuotaRefusals, time.Now()) {
+		c.shutdown(CloseQuotaExceeded, "quota exceeded")
+	}
+}

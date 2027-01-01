@@ -28,6 +28,8 @@ type RealtimeConfig struct {
 	Enabled          bool
 	TrustedProxyHops int
 	MaxMessageBytes  int
+	// MaxConnectionsPerApp is per pod; zero takes the default.
+	MaxConnectionsPerApp int
 	// sweepInterval overrides how often sessions are rechecked, for tests.
 	sweepInterval time.Duration
 }
@@ -60,6 +62,7 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 			Bus:             bus,
 			Presence:        realtime.NewMemoryPresence(),
 			MaxMessageBytes: cfg.MaxMessageBytes,
+			Limits:          realtime.Quotas{Connections: cfg.MaxConnectionsPerApp},
 			Logf:            logf,
 			SweepInterval:   cfg.sweepInterval,
 		}
@@ -157,6 +160,8 @@ func RealtimeConfigFromEnv() (RealtimeConfig, error) {
 	}{
 		"REALTIME_TRUSTED_PROXY_HOPS": {&c.TrustedProxyHops, 0, 16},
 		"REALTIME_MAX_MESSAGE_BYTES":  {&c.MaxMessageBytes, 1, maxRealtimeMessageBytes},
+		// Bounds memory: each connection may queue up to 1 MB.
+		"REALTIME_MAX_CONNECTIONS_PER_APP": {&c.MaxConnectionsPerApp, 1, 100000},
 	} {
 		v := os.Getenv(name)
 		if v == "" {

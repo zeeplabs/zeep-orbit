@@ -680,6 +680,7 @@ Em produção, fixe `image.tag` ou `image.digest` no `values.yaml` em vez de dep
 | `REALTIME_ENABLED` | Não | Ativa os canais Realtime na instalação (predefinição: `false`); em desenvolvimento, ainda não utilizável |
 | `REALTIME_TRUSTED_PROXY_HOPS` | Não | Número de proxies reversos de confiança que acrescentam `X-Forwarded-For`, para identificar clientes Realtime (predefinição: `0`) |
 | `REALTIME_MAX_MESSAGE_BYTES` | Não | Maior payload de mensagem Realtime, de 1 a 1048576 (predefinição: `65536`) |
+| `REALTIME_MAX_CONNECTIONS_PER_APP` | Não | Máximo de ligações Realtime de uma app em cada instância, de 1 a 100000 (predefinição: `1000`) |
 | `DASHBOARD_LOG_BUFFER_SIZE`    | Não         | Tamanho do ring buffer do visualizador de logs (padrão: 2000) |
 | `DB_MAX_CONNS`                 | Não         | Máximo de ligações Postgres por pod (padrão: 10). Cada pod abre ainda 1 para o readiness probe e até 4 para a deduplicação de webhooks: mantenha réplicas × (este valor + 5) abaixo do `max_connections` do servidor; um valor inválido impede o arranque |
 | `ORBIT_PUBLIC_URL`             | Não         | URL base visível externamente (ex: `https://orbit.example.com`) para o documento de metadados OAuth 2.1 (`/.well-known/oauth-authorization-server`). Sem ela, a URL é derivada dos cabeçalhos `Host`/`X-Forwarded-Proto` do pedido — defina quando o Orbit não estiver atrás de um proxy que valide esses cabeçalhos, para que um cliente MCP não possa ser apontado para um endpoint de token falsificado. |

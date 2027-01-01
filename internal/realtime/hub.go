@@ -27,7 +27,6 @@ const (
 	pingTimeout              = 10 * time.Second
 	// backendTimeout bounds one call to the bus or the presence store.
 	backendTimeout = 10 * time.Second
-	maxStateBytes  = 4096
 )
 
 // HubOptions configures a Hub. Zero limits get their defaults.
@@ -58,6 +57,9 @@ type HubOptions struct {
 	HeartbeatInterval time.Duration
 	// DrainSpread is the window over which Drain closes connections.
 	DrainSpread time.Duration
+	// Limits are the installation's quotas, per app; zero fields take the
+	// defaults. An app may only lower them.
+	Limits Quotas
 	// Logf must never be given payloads, tokens or channel names.
 	Logf func(format string, args ...any)
 }
@@ -76,6 +78,12 @@ type Hub struct {
 
 	mu    sync.RWMutex
 	conns map[*conn]struct{}
+	// appConns counts the connections of each app against its quota.
+	appConns map[string]int
+
+	rateMu   sync.Mutex
+	appRates map[string]*bucket
+
 	// channels holds the local members of each channel; the value is whether
 	// the member subscribed to its messages.
 	channels map[topic]map[*conn]bool
@@ -114,7 +122,9 @@ func NewHub(o HubOptions) *Hub {
 	if o.DrainSpread <= 0 {
 		o.DrainSpread = defaultDrainSpread
 	}
-	h := &Hub{HubOptions: o, done: make(chan struct{}), conns: map[*conn]struct{}{}, channels: map[topic]map[*conn]bool{}}
+	o.Limits.MessageBytes = o.MaxMessageBytes
+	o.Limits = o.Limits.orDefaults()
+	h := &Hub{HubOptions: o, appConns: map[string]int{}, appRates: map[string]*bucket{}, done: make(chan struct{}), conns: map[*conn]struct{}{}, channels: map[topic]map[*conn]bool{}}
 	go h.dispatchLoop()
 	go h.every(o.SweepInterval, h.sweep)
 	go h.every(o.ReconcileInterval, h.reconcile)
@@ -147,14 +157,31 @@ func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 			loop(ctx)
 		}()
 	}
+	c.opMu.Lock()
+	cfg := s.Config()
+	if cfg == nil {
+		cfg = &AppConfig{}
+	}
+	quota := h.quotasOf(c, cfg).Connections
+	c.opMu.Unlock()
 	h.mu.Lock()
 	h.conns[c] = struct{}{}
+	// A refused connection takes no place.
+	counted := h.appConns[c.app] < quota
+	if counted {
+		h.appConns[c.app]++
+	}
 	// Accepted by the handler just before Drain or a second pod showed up.
 	draining, crowded := h.draining.Load(), h.crowded.Load()
 	h.mu.Unlock()
 	defer func() {
 		h.mu.Lock()
 		delete(h.conns, c)
+		if counted {
+			if h.appConns[c.app]--; h.appConns[c.app] == 0 {
+				delete(h.appConns, c.app)
+			}
+		}
 		h.mu.Unlock()
 		c.opMu.Lock()
 		c.expireAt(time.Time{})
@@ -175,6 +202,8 @@ func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 		c.shutdown(CloseRestart, "server restarting")
 	case crowded:
 		c.shutdown(CloseUnavailable, "unavailable")
+	case !counted:
+		c.shutdown(CloseQuotaExceeded, "too many connections")
 	}
 	if h.admit(ctx, c) && !c.isClosing() {
 		c.reply(authOK(c.id, s.ExpiresAt))
@@ -197,7 +226,23 @@ func (h *Hub) Serve(ctx context.Context, ws *websocket.Conn, s Session) {
 }
 
 func (h *Hub) handle(ctx context.Context, c *conn, isBinary bool, frame []byte) {
+	cfg := c.session.Config()
+	if cfg == nil || !cfg.Enabled {
+		c.shutdown(CloseDisabled, "realtime disabled")
+		return
+	}
+	quotas := h.quotasOf(c, cfg)
+
 	m, err := DecodeClient(isBinary, frame, h.MaxMessageBytes)
+	// An invalid frame is charged too.
+	if !h.allow(c, quotas, m.Type) {
+		ref := m.Ref
+		if err != nil {
+			ref = peekRef(isBinary, frame)
+		}
+		h.overQuota(c, ref)
+		return
+	}
 	if err != nil {
 		code := CodeInvalidMessage
 		if errors.Is(err, ErrPayloadTooLarge) {
@@ -210,9 +255,8 @@ func (h *Hub) handle(ctx context.Context, c *conn, isBinary bool, frame []byte) 
 		h.renew(ctx, c, m.Token)
 		return
 	}
-	cfg := c.session.Config()
-	if cfg == nil || !cfg.Enabled {
-		c.shutdown(CloseDisabled, "realtime disabled")
+	if len(m.Payload) > quotas.MessageBytes {
+		c.reply(ServerMessage{Type: TypeError, Ref: m.Ref, Code: CodePayloadTooLarge})
 		return
 	}
 
@@ -220,13 +264,13 @@ func (h *Hub) handle(ctx context.Context, c *conn, isBinary bool, frame []byte) 
 	defer cancel()
 	switch m.Type {
 	case TypeJoin:
-		err = h.join(ctx, c, cfg.Policy, m)
+		err = h.join(ctx, c, cfg.Policy, quotas, m)
 	case TypeLeave:
 		err = h.leave(c, m)
 	case TypePublish:
 		err = h.publish(ctx, c, cfg.Policy, m)
 	case TypePresenceUpdate:
-		err = h.updatePresence(ctx, c, cfg.Policy, m)
+		err = h.updatePresence(ctx, c, cfg.Policy, quotas, m)
 	}
 
 	var refused refusal
@@ -245,17 +289,20 @@ type refusal string
 
 func (r refusal) Error() string { return string(r) }
 
-func (h *Hub) join(ctx context.Context, c *conn, policy Policy, m ClientMessage) error {
+func (h *Hub) join(ctx context.Context, c *conn, policy Policy, quotas Quotas, m ClientMessage) error {
 	p := c.session.Principal
 	if !policy.Allows(p, m.Channel, ActionJoin) || m.Subscribe && !policy.Allows(p, m.Channel, ActionSubscribe) {
 		return refusal(CodeForbidden)
 	}
-	if !ValidState(m.Presence, maxStateBytes) {
+	if !ValidState(m.Presence, quotas.PresenceBytes) {
 		return refusal(CodePayloadTooLarge)
 	}
 	// Joining again changes the subscription and, if sent, the state.
 	member, rejoin := c.channels[m.Channel]
 	if !rejoin {
+		if len(c.channels) >= quotas.ChannelsPerConnection {
+			return refusal(CodeQuotaExceeded)
+		}
 		member = Member{ConnectionID: c.id, UserID: p.UserID, SessionID: c.sid, Principal: p.Kind}
 	}
 	if len(m.Presence) > 0 {
@@ -343,7 +390,7 @@ func targets(to *Target, connectionID, sessionID string) bool {
 	return to.SessionID != "" && to.SessionID == sessionID
 }
 
-func (h *Hub) updatePresence(ctx context.Context, c *conn, policy Policy, m ClientMessage) error {
+func (h *Hub) updatePresence(ctx context.Context, c *conn, policy Policy, quotas Quotas, m ClientMessage) error {
 	member, ok := c.channels[m.Channel]
 	if !ok {
 		return refusal(CodeNotJoined)
@@ -351,7 +398,7 @@ func (h *Hub) updatePresence(ctx context.Context, c *conn, policy Policy, m Clie
 	if !policy.Allows(c.session.Principal, m.Channel, ActionJoin) {
 		return refusal(CodeForbidden)
 	}
-	if !ValidState(m.State, maxStateBytes) {
+	if !ValidState(m.State, quotas.PresenceBytes) {
 		return refusal(CodePayloadTooLarge)
 	}
 	updated, ok, err := h.Presence.Update(ctx, c.app, m.Channel, c.id, m.State)

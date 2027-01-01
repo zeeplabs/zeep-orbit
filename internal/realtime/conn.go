@@ -28,11 +28,18 @@ type conn struct {
 	userID  string
 	tokenID string
 
-	opMu     sync.Mutex
-	checked  *AppConfig // the config the channels were last checked against
-	session  Session
-	channels map[string]Member
-	expiry   *time.Timer
+	opMu    sync.Mutex
+	checked *AppConfig // the config the channels were last checked against
+	session Session
+	// The quotas of the config quotasFor, and what was spent of them; guarded
+	// by opMu too.
+	quotas    Quotas
+	quotasFor *AppConfig
+	messages  bucket
+	control   bucket
+	refusals  bucket
+	channels  map[string]Member
+	expiry    *time.Timer
 
 	out  chan outFrame
 	wg   sync.WaitGroup

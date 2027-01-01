@@ -135,6 +135,7 @@ func TestRealtimeConfigFromEnv(t *testing.T) {
 		t.Setenv("REALTIME_TRUSTED_PROXY_HOPS", hops)
 		t.Setenv("REALTIME_MAX_MESSAGE_BYTES", size)
 	}
+	t.Setenv("REALTIME_MAX_CONNECTIONS_PER_APP", "")
 	set("", "", "")
 	if c, err := RealtimeConfigFromEnv(); err != nil || c != (RealtimeConfig{}) {
 		t.Fatalf("unset: %+v, %v", c, err)
@@ -143,6 +144,17 @@ func TestRealtimeConfigFromEnv(t *testing.T) {
 	if c, err := RealtimeConfigFromEnv(); err != nil || c != (RealtimeConfig{Enabled: true, TrustedProxyHops: 2, MaxMessageBytes: 1024}) {
 		t.Fatalf("set: %+v, %v", c, err)
 	}
+	t.Setenv("REALTIME_MAX_CONNECTIONS_PER_APP", "5000")
+	if c, err := RealtimeConfigFromEnv(); err != nil || c.MaxConnectionsPerApp != 5000 {
+		t.Fatalf("connections: %+v, %v", c, err)
+	}
+	for _, bad := range []string{"0", "many", "100001"} {
+		t.Setenv("REALTIME_MAX_CONNECTIONS_PER_APP", bad)
+		if _, err := RealtimeConfigFromEnv(); err == nil {
+			t.Errorf("connections %q accepted", bad)
+		}
+	}
+	t.Setenv("REALTIME_MAX_CONNECTIONS_PER_APP", "")
 	for _, bad := range [][3]string{{"yes please", "", ""}, {"", "-1", ""}, {"", "x", ""}, {"", "", "0"}, {"", "", "99999999999"}} {
 		set(bad[0], bad[1], bad[2])
 		if _, err := RealtimeConfigFromEnv(); err == nil {

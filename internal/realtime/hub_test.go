@@ -52,6 +52,11 @@ func newHubFixture(t *testing.T, o HubOptions) *hubFixture {
 	f.setConfig(true, hubRules()...)
 	secret := "secret"
 	f.secret.Store(&secret)
+	// Tests that exercise quotas ask for them.
+	if o.Limits == (Quotas{}) {
+		const many = 1 << 30
+		o.Limits = Quotas{Connections: many, MessagesPerSecond: many, ConnectionMessagesPerSecond: many, ChannelsPerConnection: many}
+	}
 	// Tests that exercise reconciliation ask for it.
 	if o.ReconcileInterval == 0 {
 		o.ReconcileInterval = time.Hour
