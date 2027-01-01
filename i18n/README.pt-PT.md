@@ -677,7 +677,7 @@ Em produção, fixe `image.tag` ou `image.digest` no `values.yaml` em vez de dep
 | `BRAND_THEME`                  | Não         | Tema por defeito (azure, emerald, ruby, amber, orange) |
 | `BRAND_COMPANY_NAME`           | Não         | Nome da empresa para white-label                        |
 | `LOG_LEVEL`                    | Não         | Defina `debug` para output de desenvolvimento           |
-| `REALTIME_ENABLED` | Não | Ativa os canais Realtime na instalação (predefinição: `false`); em desenvolvimento, ainda não utilizável |
+| `REALTIME_ENABLED` | Não | Ativa os canais Realtime na instalação (predefinição: `false`); por enquanto só com uma réplica: com mais do que uma instância viva, as ligações são recusadas; cada app também tem de ativar |
 | `REALTIME_TRUSTED_PROXY_HOPS` | Não | Número de proxies reversos de confiança que acrescentam `X-Forwarded-For`, para identificar clientes Realtime (predefinição: `0`) |
 | `REALTIME_MAX_MESSAGE_BYTES` | Não | Maior payload de mensagem Realtime, de 1 a 1048576 (predefinição: `65536`) |
 | `REALTIME_MAX_CONNECTIONS_PER_APP` | Não | Máximo de ligações Realtime de uma app em cada instância, de 1 a 100000 (predefinição: `1000`) |

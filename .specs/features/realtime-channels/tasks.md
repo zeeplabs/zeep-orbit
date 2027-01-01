@@ -1,7 +1,7 @@
 # Realtime: Canais — Tasks
 
 **Design**: `design.md`
-**Status**: In Progress. Fase A concluída (PRs #177 e #178)
+**Status**: In Progress. Fase A concluída (PRs #177 e #178). Fase B (T4–T16) implementada; utilizável com 1 réplica. Falta a fase C (T17–T22).
 
 Gate backend: `go build ./... && go vet ./... && go test -p 1 -parallel 4 ./... && gofmt -l <alterados>`
 Gate frontend (`internal/dashboard/ui`): `npx tsc -b && npm test && npm run build`

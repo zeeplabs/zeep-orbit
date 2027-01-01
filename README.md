@@ -678,7 +678,7 @@ on `latest` — that way `helm upgrade` alone triggers the rollout as expected.
 | `BRAND_THEME`                | No       | Default theme (azure, emerald, ruby, amber, orange) |
 | `BRAND_COMPANY_NAME`         | No       | Company name for white-label                        |
 | `LOG_LEVEL`                  | No       | Set `debug` for development output                  |
-| `REALTIME_ENABLED` | No | Turns Realtime channels on for the installation (default: `false`); the channel API is under development and not yet usable |
+| `REALTIME_ENABLED` | No | Turns Realtime channels on for the installation (default: `false`); single replica only for now: with more than one instance alive, connections are refused; each app also has to turn it on |
 | `REALTIME_TRUSTED_PROXY_HOPS` | No | Number of trusted reverse proxies appending to `X-Forwarded-For`, used to identify Realtime clients (default: `0`) |
 | `REALTIME_MAX_MESSAGE_BYTES` | No | Largest Realtime message payload, 1 to 1048576 (default: `65536`) |
 | `REALTIME_MAX_CONNECTIONS_PER_APP` | No | Most Realtime connections of one app on each instance, 1 to 100000 (default: `1000`) |
