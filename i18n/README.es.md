@@ -82,7 +82,7 @@ curl -H "Authorization: Bearer $TOKEN" localhost:8080/miapp/tareas
 | **Soft Delete**        | Toggle configurable de eliminación lógica (settings del dashboard) |
 | **Retención y Purga**  | Job en background elimina definitivamente filas soft-deleted fuera de la ventana de retención (apagado por defecto, auditado) |
 | **Retención de filas por tabla** | Por tabla, elimina filas cuya columna de fecha (p. ej. `created_at`) supera N días, con condición literal opcional — job en el servidor, por lotes y seguro con varias réplicas, con registro de ejecución que nunca guarda datos de las filas (dashboard + MCP) |
-| **Canales Realtime**   | Desactivado por defecto. Pub/sub por WebSocket con presencia y mensajes dirigidos, autorizado por reglas de canal por app; revocar el acceso cierra la conexión. Por ahora solo con una réplica |
+| **Canales Realtime**   | Desactivado por defecto. Pub/sub por WebSocket con presencia y mensajes dirigidos, autorizado por reglas de canal por app; revocar el acceso cierra la conexión. Más de una réplica requiere Redis |
 | **Timeout de Query**   | `statement_timeout` global en las queries de datos de las apps (por defecto 30s, `0` lo desactiva) |
 | **Rate Limiting**      | Sliding window por app y por IP (RPM configurable)       |
 | **Almacenamiento de archivos** | Almacenamiento S3-compatible por app (DO Spaces, AWS, MinIO) |
@@ -678,10 +678,11 @@ En producción, fija `image.tag` o `image.digest` en tu `values.yaml` en vez de 
 | `BRAND_THEME`                 | No        | Tema por defecto (azure, emerald, ruby, amber, orange) |
 | `BRAND_COMPANY_NAME`          | No        | Nombre de la empresa para white-label                 |
 | `LOG_LEVEL`                   | No        | Define `debug` para output de desarrollo              |
-| `REALTIME_ENABLED` | No | Activa los canales Realtime en la instalación (por defecto: `false`); por ahora solo con una réplica: con más de una instancia viva, las conexiones se rechazan; cada app también debe activarlo |
+| `REALTIME_ENABLED` | No | Activa los canales Realtime en la instalación (por defecto: `false`); más de una réplica requiere `REALTIME_REDIS_URL`; cada app también debe activarlo |
 | `REALTIME_TRUSTED_PROXY_HOPS` | No | Número de proxies inversos de confianza que añaden `X-Forwarded-For`, para identificar clientes Realtime (por defecto: `0`) |
 | `REALTIME_MAX_MESSAGE_BYTES` | No | Mayor payload de mensaje Realtime, de 1 a 1048576 (por defecto: `65536`) |
 | `REALTIME_MAX_CONNECTIONS_PER_APP` | No | Máximo de conexiones Realtime de una app en cada instancia, de 1 a 100000 (por defecto: `1000`) |
+| `REALTIME_REDIS_URL` | No | `redis://` o `rediss://`. Comparte mensajes y presencia de Realtime entre réplicas; defínela en todas. Sin ella solo una réplica puede atender. Una base clonada de otra instalación no debe usar el mismo Redis. El estado de presencia se guarda allí, así que no incluya datos sensibles; las cuotas aún cuentan por réplica |
 | `DASHBOARD_LOG_BUFFER_SIZE`   | No        | Tamaño del ring buffer del visor de logs (default: 2000) |
 | `DB_MAX_CONNS`                | No        | Máximo de conexiones Postgres por pod (default: 10). Cada pod abre además 1 para el readiness probe y hasta 4 para la deduplicación de webhooks: mantén réplicas × (este valor + 5) por debajo del `max_connections` del servidor; un valor inválido detiene el arranque |
 | `ORBIT_PUBLIC_URL`            | No        | URL base visible externamente (ej: `https://orbit.example.com`) para el documento de metadatos OAuth 2.1 (`/.well-known/oauth-authorization-server`). Sin ella, la URL se deriva de los encabezados `Host`/`X-Forwarded-Proto` de la petición — configúrala cuando Orbit no esté detrás de un proxy que valide esos encabezados, para que un cliente MCP no pueda ser dirigido a un endpoint de token falsificado. |

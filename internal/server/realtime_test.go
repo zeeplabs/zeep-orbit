@@ -140,6 +140,17 @@ func TestRealtimeConfigFromEnv(t *testing.T) {
 	if c, err := RealtimeConfigFromEnv(); err != nil || c != (RealtimeConfig{}) {
 		t.Fatalf("unset: %+v, %v", c, err)
 	}
+	t.Setenv("REALTIME_REDIS_URL", "rediss://user:secret@cache.example.com:6380")
+	if c, err := RealtimeConfigFromEnv(); err != nil || c.RedisURL == "" {
+		t.Fatalf("redis: %+v, %v", c, err)
+	}
+	for _, bad := range []string{"cache.example.com:6379", "redis://user:secret@[bad"} {
+		t.Setenv("REALTIME_REDIS_URL", bad)
+		if _, err := RealtimeConfigFromEnv(); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Errorf("redis %q: %v", bad, err)
+		}
+	}
+	t.Setenv("REALTIME_REDIS_URL", "")
 	set("true", "2", "1024")
 	if c, err := RealtimeConfigFromEnv(); err != nil || c != (RealtimeConfig{Enabled: true, TrustedProxyHops: 2, MaxMessageBytes: 1024}) {
 		t.Fatalf("set: %+v, %v", c, err)
@@ -406,11 +417,18 @@ func TestRealtimeDashboardWiring(t *testing.T) {
 		}
 	}
 
-	off := newRealtimeHandler(RealtimeConfig{}, realtimeRegistry(), nil, zap.NewNop()).status()
+	offParts, err := newRealtimeHandler(RealtimeConfig{}, realtimeRegistry(), nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
+	off := offParts.status()
 	if off.Enabled || off.Available || off.Limits.Connections != 1000 {
 		t.Errorf("off: %+v", off)
 	}
-	parts := newRealtimeHandler(RealtimeConfig{Enabled: true, MaxConnectionsPerApp: 7, MaxMessageBytes: 1 << 19}, realtimeRegistry(), nil, zap.NewNop())
+	parts, err := newRealtimeHandler(RealtimeConfig{Enabled: true, MaxConnectionsPerApp: 7, MaxMessageBytes: 1 << 19}, realtimeRegistry(), nil, zap.NewNop())
+	if err != nil {
+		t.Fatal(err)
+	}
 	defer parts.close(context.Background())
 	on := parts.status()
 	if !on.Enabled || !on.Available || on.Limits.Connections != 7 || on.Limits.MessageBytes != 1<<19 || on.Limits.MessagesPerSecond != 100 {

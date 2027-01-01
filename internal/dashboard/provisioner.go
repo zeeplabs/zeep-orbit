@@ -217,6 +217,8 @@ func provisionZeepSystemOnce(ctx context.Context, pool *db.Pool) error {
 		`ALTER TABLE zeep_system.system_config ADD COLUMN IF NOT EXISTS statement_timeout_ms INT NOT NULL DEFAULT 30000`,
 		`ALTER TABLE zeep_system.system_config ADD COLUMN IF NOT EXISTS require_rls_default BOOLEAN NOT NULL DEFAULT false`,
 		`ALTER TABLE zeep_system.system_config ADD COLUMN IF NOT EXISTS retention_days INT NOT NULL DEFAULT 0`,
+		// Keeps installations sharing one Redis apart.
+		`ALTER TABLE zeep_system.system_config ADD COLUMN IF NOT EXISTS installation_id UUID NOT NULL DEFAULT gen_random_uuid()`,
 		`CREATE UNIQUE INDEX IF NOT EXISTS idx_system_config_singleton
 		 ON zeep_system.system_config ((TRUE))`,
 		// An IF, not INSERT ... WHERE NOT EXISTS: the state_version trigger on

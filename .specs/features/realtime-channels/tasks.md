@@ -1,7 +1,7 @@
 # Realtime: Canais — Tasks
 
 **Design**: `design.md`
-**Status**: In Progress. Fase A concluída (PRs #177 e #178). Fase B (T4–T16) implementada; utilizável com 1 réplica. Falta a fase C (T17–T22). T17: bus implementado, ainda não ligado no servidor; `REALTIME_REDIS_URL` e `installation_id` entram na T18, junto com a presença. O serviço Redis do CI foi antecipado da T20.
+**Status**: In Progress. Fase A concluída (PRs #177 e #178). Fase B (T4–T16) implementada; utilizável com 1 réplica. Falta a fase C (T17–T22). T17 e T18 feitas e ligadas no servidor; o serviço Redis do CI foi antecipado da T20. Desvio do design: as chaves usam o nome do app, não o `app_id` (o registry não expõe o ID; presença órfã expira sozinha).
 
 Gate backend: `go build ./... && go vet ./... && go test -p 1 -parallel 4 ./... && gofmt -l <alterados>`
 Gate frontend (`internal/dashboard/ui`): `npx tsc -b && npm test && npm run build`

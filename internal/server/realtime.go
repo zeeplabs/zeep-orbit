@@ -13,6 +13,7 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/go-chi/chi/v5"
+	"github.com/redis/go-redis/v9"
 	"go.uber.org/zap"
 
 	"github.com/zeeplabs/zeep-orbit/internal/auth"
@@ -30,6 +31,9 @@ type RealtimeConfig struct {
 	MaxMessageBytes  int
 	// MaxConnectionsPerApp is per pod; zero takes the default.
 	MaxConnectionsPerApp int
+	// RedisURL shares messages and presence between replicas; without it only
+	// one replica may serve.
+	RedisURL string
 	// sweepInterval overrides how often sessions are rechecked, for tests.
 	sweepInterval time.Duration
 }
@@ -43,7 +47,7 @@ func WithRealtime(cfg RealtimeConfig) Option {
 // registry or the token verification itself.
 //
 // close drains and stops the hub; it is nil when realtime is off.
-func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Pool, logger *zap.Logger) realtimeParts {
+func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Pool, logger *zap.Logger) (realtimeParts, error) {
 	var store tokenverify.AppTokens
 	if pool != nil {
 		store = appTokenStore{pool}
@@ -56,11 +60,13 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 		revoker   realtime.Revoker = realtime.NopRevoker{}
 	)
 	if cfg.Enabled {
-		// Single replica: the in-memory bus and presence.
-		bus := realtime.NewMemoryBus(realtimeBusBuffer)
+		bus, presence, closeBus, err := newRealtimeBus(cfg.RedisURL, pool)
+		if err != nil {
+			return realtimeParts{}, err
+		}
 		options := realtime.HubOptions{
 			Bus:             bus,
-			Presence:        realtime.NewMemoryPresence(),
+			Presence:        presence,
 			MaxMessageBytes: cfg.MaxMessageBytes,
 			Limits:          realtime.Quotas{Connections: cfg.MaxConnectionsPerApp},
 			Logf:            logf,
@@ -83,7 +89,11 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 			_, _ = rand.Read(id[:]) // never fails
 			instance := hex.EncodeToString(id[:])
 			options.Heartbeat = func(ctx context.Context) (int, error) {
-				return dashboard.HeartbeatRealtimeInstance(ctx, pool, instance, "memory")
+				kind := "memory"
+				if cfg.RedisURL != "" {
+					kind = "redis"
+				}
+				return dashboard.HeartbeatRealtimeInstance(ctx, pool, instance, kind)
 			}
 			options.Unregister = func(ctx context.Context) error {
 				return dashboard.RemoveRealtimeInstance(ctx, pool, instance)
@@ -91,7 +101,7 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 		}
 		hub := realtime.NewHub(options)
 		serve, revoker, available = hub.Serve, hub, hub.Available
-		closeHub = func(ctx context.Context) { hub.Drain(ctx); hub.Close(); bus.Close() }
+		closeHub = func(ctx context.Context) { hub.Drain(ctx); hub.Close(); closeBus() }
 	}
 	handler := realtime.NewHandler(realtime.Options{
 		Serve:            serve,
@@ -131,7 +141,7 @@ func newRealtimeHandler(cfg RealtimeConfig, reg *registry.Registry, pool *db.Poo
 	status := func() dashboard.RealtimeStatus {
 		return dashboard.RealtimeStatus{Enabled: cfg.Enabled, Available: available != nil && available(), Limits: limits}
 	}
-	return realtimeParts{handler: handler, revoker: revoker, close: closeHub, status: status}
+	return realtimeParts{handler: handler, revoker: revoker, close: closeHub, status: status}, nil
 }
 
 type realtimeParts struct {
@@ -139,6 +149,31 @@ type realtimeParts struct {
 	revoker realtime.Revoker
 	close   func(context.Context)
 	status  func() dashboard.RealtimeStatus
+}
+
+// newRealtimeBus returns the bus and presence store of one replica, or those
+// shared through Redis.
+func newRealtimeBus(url string, pool *db.Pool) (realtime.Bus, realtime.Presence, func(), error) {
+	if url == "" {
+		bus := realtime.NewMemoryBus(realtimeBusBuffer)
+		return bus, realtime.NewMemoryPresence(), bus.Close, nil
+	}
+	var installation string
+	if pool != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		id, err := dashboard.InstallationID(ctx, pool)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		installation = id
+	}
+	bus, err := realtime.NewRedisBus(url, installation, realtimeBusBuffer)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	presence := realtime.NewRedisPresence(bus)
+	return bus, presence, func() { presence.Close(); bus.Close() }, nil
 }
 
 // realtimeBusBuffer is how many events may wait for the hub's dispatcher.
@@ -158,6 +193,13 @@ func RealtimeConfigFromEnv() (RealtimeConfig, error) {
 			return RealtimeConfig{}, fmt.Errorf("REALTIME_ENABLED: %q is not a boolean", v)
 		}
 		c.Enabled = enabled
+	}
+	if v := os.Getenv("REALTIME_REDIS_URL"); v != "" {
+		// The parse error may quote the URL, password included.
+		if _, err := redis.ParseURL(v); err != nil {
+			return RealtimeConfig{}, errors.New("REALTIME_REDIS_URL: not a valid redis:// or rediss:// URL")
+		}
+		c.RedisURL = v
 	}
 	for name, field := range map[string]struct {
 		dst      *int

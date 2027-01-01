@@ -2028,7 +2028,7 @@
 "realtime.retry": "Try again",
 "realtime.loadError": "Could not load Realtime",
 "realtime.installationOff": "Realtime is turned off in this installation. Set REALTIME_ENABLED=true; settings saved here only take effect then.",
-"realtime.unavailable": "This instance is refusing Realtime connections. Without a shared bus only one replica is supported: run one replica.",
+"realtime.unavailable": "This instance is refusing Realtime connections. Check Redis; without REALTIME_REDIS_URL only one replica is supported.",
 "realtime.turnOffTitle": "Turn Realtime off?",
 "realtime.turnOffMessage": "Every open Realtime connection of this app will be closed.",
 "realtime.turnOff": "Turn off",

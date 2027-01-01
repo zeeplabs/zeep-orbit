@@ -44,3 +44,42 @@ func TestRealtimeInstances(t *testing.T) {
 		t.Fatalf("rows = %d, err %v", rows, err)
 	}
 }
+
+// With a shared bus only instances without one are out of reach.
+func TestRealtimeInstancesSharedBus(t *testing.T) {
+	pool := stateVersionTestPool(t)
+	ctx := context.Background()
+	clear := func() {
+		if _, err := pool.Exec(ctx, `DELETE FROM zeep_system.instances`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clear()
+	t.Cleanup(clear)
+	beat := func(id, bus string, want int) {
+		t.Helper()
+		got, err := HeartbeatRealtimeInstance(ctx, pool, id, bus)
+		if err != nil || got != want {
+			t.Fatalf("%s heartbeat: %d, err %v, want %d", bus, got, err, want)
+		}
+	}
+	beat("11111111-1111-1111-1111-111111111111", "redis", 1)
+	beat("22222222-2222-2222-2222-222222222222", "redis", 1)
+	beat("33333333-3333-3333-3333-333333333333", "memory", 3)
+	beat("11111111-1111-1111-1111-111111111111", "redis", 2)
+}
+
+func TestInstallationID(t *testing.T) {
+	pool := stateVersionTestPool(t)
+	ctx := context.Background()
+	first, err := InstallationID(ctx, pool)
+	if err != nil || len(first) != 36 {
+		t.Fatalf("id %q, err %v", first, err)
+	}
+	if _, err := UpsertSystemConfig(ctx, pool, &SystemConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := InstallationID(ctx, pool); err != nil || again != first {
+		t.Fatalf("changed: %q, %v", again, err)
+	}
+}

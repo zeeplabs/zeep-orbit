@@ -44,6 +44,35 @@ func (h *Hub) every(interval time.Duration, fn func()) {
 	}
 }
 
+// sweeper is a presence store shared by pods, which has to be kept alive and
+// cleared of dead ones.
+type sweeper interface {
+	sweep(ctx context.Context, here []topic) (gone []departure, expired bool, err error)
+}
+
+func (h *Hub) sweepPresence() {
+	ctx, cancel := context.WithTimeout(context.Background(), backendTimeout)
+	defer cancel()
+	h.mu.RLock()
+	here := slices.Collect(maps.Keys(h.channels))
+	h.mu.RUnlock()
+	gone, expired, err := h.Presence.(sweeper).sweep(ctx, here)
+	for _, d := range gone {
+		if err := h.announce(ctx, d.appID, d.channel, PresenceLeave, d.Member); err != nil {
+			h.Logf("realtime: app %s: announce leave: %v", d.appID, err)
+		}
+	}
+	if err != nil {
+		h.Logf("realtime: presence sweep: %v", err)
+	}
+	if expired {
+		h.Logf("realtime: this instance was considered dead, closing connections")
+		for _, c := range h.connections() {
+			c.shutdown(CloseUnavailable, "unavailable")
+		}
+	}
+}
+
 // reconcile applies the current app config to open connections.
 func (h *Hub) reconcile() {
 	for _, c := range h.connections() {
@@ -106,7 +135,7 @@ func (h *Hub) beat() {
 	}
 	crowded := alive > 1
 	if was := h.crowded.Swap(crowded); crowded && !was {
-		h.Logf("realtime: refusing connections: %d instances alive and no shared bus; run one replica", alive)
+		h.Logf("realtime: refusing connections: %d instances alive without a shared bus; set REALTIME_REDIS_URL on all or run one replica", alive)
 	}
 	if crowded {
 		for _, c := range h.connections() {

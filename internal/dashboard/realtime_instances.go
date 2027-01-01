@@ -12,7 +12,8 @@ import (
 const realtimeInstanceTTL = 15 * time.Second
 
 // HeartbeatRealtimeInstance registers a pod that serves realtime and returns
-// how many are alive, itself included. The database clock decides, so pods
+// one plus the live pods it cannot exchange messages with: any other if this
+// one or the other has the in-memory bus. The database clock decides, so pods
 // with skewed clocks agree.
 func HeartbeatRealtimeInstance(ctx context.Context, pool *db.Pool, id, bus string) (int, error) {
 	if _, err := pool.Exec(ctx,
@@ -26,7 +27,9 @@ func HeartbeatRealtimeInstance(ctx context.Context, pool *db.Pool, id, bus strin
 		return 0, fmt.Errorf("dashboard: realtime heartbeat: %w", err)
 	}
 	var alive int
-	if err := pool.QueryRow(ctx, `SELECT count(*) FROM zeep_system.instances`).Scan(&alive); err != nil {
+	if err := pool.QueryRow(ctx,
+		`SELECT 1 + count(*) FROM zeep_system.instances WHERE id <> $1 AND ($2 = 'memory' OR bus = 'memory')`,
+		id, bus).Scan(&alive); err != nil {
 		return 0, fmt.Errorf("dashboard: count realtime instances: %w", err)
 	}
 	return alive, nil
@@ -38,4 +41,13 @@ func RemoveRealtimeInstance(ctx context.Context, pool *db.Pool, id string) error
 		return fmt.Errorf("dashboard: remove realtime instance: %w", err)
 	}
 	return nil
+}
+
+// InstallationID identifies this database, shared by all its pods.
+func InstallationID(ctx context.Context, pool *db.Pool) (string, error) {
+	var id string
+	if err := pool.QueryRow(ctx, `SELECT installation_id::text FROM zeep_system.system_config`).Scan(&id); err != nil {
+		return "", fmt.Errorf("dashboard: installation id: %w", err)
+	}
+	return id, nil
 }

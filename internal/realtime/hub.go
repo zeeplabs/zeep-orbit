@@ -24,6 +24,7 @@ const (
 	// The config itself is reloaded by polling every 2s.
 	defaultReconcileInterval = time.Second
 	defaultHeartbeatInterval = 5 * time.Second
+	defaultPresenceInterval  = 5 * time.Second
 	defaultDrainSpread       = 10 * time.Second
 	pingTimeout              = 10 * time.Second
 	// backendTimeout bounds one call to the bus or the presence store.
@@ -53,8 +54,10 @@ type HubOptions struct {
 	// Heartbeat registers this pod and returns how many are alive. Set it only
 	// with a bus that cannot reach other pods: more than one alive then stops
 	// realtime. Unregister removes the registration.
-	Heartbeat         func(ctx context.Context) (alive int, err error)
-	Unregister        func(ctx context.Context) error
+	Heartbeat  func(ctx context.Context) (alive int, err error)
+	Unregister func(ctx context.Context) error
+	// PresenceInterval is how often a shared presence store is swept.
+	PresenceInterval  time.Duration
 	HeartbeatInterval time.Duration
 	// DrainSpread is the window over which Drain closes connections.
 	DrainSpread time.Duration
@@ -119,6 +122,9 @@ func NewHub(o HubOptions) *Hub {
 	if o.ReconcileInterval <= 0 {
 		o.ReconcileInterval = defaultReconcileInterval
 	}
+	if o.PresenceInterval <= 0 {
+		o.PresenceInterval = defaultPresenceInterval
+	}
 	if o.HeartbeatInterval <= 0 {
 		o.HeartbeatInterval = defaultHeartbeatInterval
 	}
@@ -131,6 +137,9 @@ func NewHub(o HubOptions) *Hub {
 	go h.dispatchLoop()
 	go h.every(o.SweepInterval, h.sweep)
 	go h.every(o.ReconcileInterval, h.reconcile)
+	if _, ok := o.Presence.(sweeper); ok {
+		go h.every(o.PresenceInterval, h.sweepPresence)
+	}
 	if o.Heartbeat != nil {
 		// Before the first connection, so a second pod never serves.
 		h.beat()

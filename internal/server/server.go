@@ -119,7 +119,10 @@ func New(reg *registry.Registry, pool *db.Pool, port int, opts ...Option) (*Serv
 	builderCfg.Logger = logger
 	builderCfg.Dashboard = dashH
 	builderH := dashboard.NewBuilderHandler(pool, builderCfg)
-	rt := newRealtimeHandler(o.realtime, reg, pool, logger)
+	rt, err := newRealtimeHandler(o.realtime, reg, pool, logger)
+	if err != nil {
+		return nil, err
+	}
 	dashH.SetRevoker(rt.revoker)
 	dashH.SetRealtimeStatus(rt.status)
 	r := newRouter(reg, h, pool, logger, dashH, githubConfigH, githubTemplatesH, frontendAppsH, deployProviderH, builderH, rt)

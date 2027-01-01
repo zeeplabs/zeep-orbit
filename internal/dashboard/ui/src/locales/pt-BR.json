@@ -2028,7 +2028,7 @@
 "realtime.retry": "Tentar de novo",
 "realtime.loadError": "Não foi possível carregar o Realtime",
 "realtime.installationOff": "O Realtime está desligado nesta instalação. Defina REALTIME_ENABLED=true; o que for salvo aqui só vale depois disso.",
-"realtime.unavailable": "Esta instância está recusando conexões Realtime. Sem um bus compartilhado só há suporte a uma réplica: rode com uma réplica.",
+"realtime.unavailable": "Esta instância está recusando conexões Realtime. Verifique o Redis; sem REALTIME_REDIS_URL só há suporte a uma réplica.",
 "realtime.turnOffTitle": "Desligar o Realtime?",
 "realtime.turnOffMessage": "Todas as conexões Realtime abertas deste app serão fechadas.",
 "realtime.turnOff": "Desligar",
