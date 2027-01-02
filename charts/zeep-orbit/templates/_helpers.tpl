@@ -111,3 +111,18 @@ each resolver on its own. Call with the entry as the context.
 {{- end -}}
 {{- $c -}}
 {{- end }}
+
+{{/*
+Without Redis the replicas cannot reach each other, and Realtime would refuse
+every connection: fail the render instead.
+*/}}
+{{- define "zeep-orbit.realtime.validate" -}}
+{{- if and .Values.realtime.enabled (not .Values.realtime.redis.existingSecret) -}}
+{{- if .Values.autoscaling.enabled -}}
+{{- fail "realtime.enabled with autoscaling.enabled requires realtime.redis.existingSecret" -}}
+{{- end -}}
+{{- if gt (int .Values.replicaCount) 1 -}}
+{{- fail "realtime.enabled with replicaCount > 1 requires realtime.redis.existingSecret (or set replicaCount: 1)" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}

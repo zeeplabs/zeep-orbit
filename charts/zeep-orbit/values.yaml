@@ -118,6 +118,22 @@ probes:
     periodSeconds: 5
     failureThreshold: 2
 
+# ── Realtime (canais via WebSocket) ─────────────────────
+# Cada app também precisa ligar no dashboard. Com mais de uma réplica (ou HPA)
+# o Redis é obrigatório: sem ele o chart falha ao renderizar. Com uma réplica e
+# sem Redis, o Realtime fica indisponível durante um rolling update, até o pod
+# antigo sair. O Redis não é instalado por este chart.
+realtime:
+  enabled: false
+  # Proxies reversos (ingress, load balancer) que acrescentam X-Forwarded-For.
+  # Com 0 atrás de proxy, todos os clientes dividem um só limite de conexões
+  # ainda não autenticadas.
+  trustedProxyHops: 0
+  redis:
+    # Secret com a URL redis:// ou rediss://
+    existingSecret: ""
+    secretKey: REALTIME_REDIS_URL
+
 # ── Secrets (obrigatório) ───────────────────────────────
 secrets:
   # (obrigatório) PostgreSQL connection string

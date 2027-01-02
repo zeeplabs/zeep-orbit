@@ -1,3 +1,4 @@
+{{- include "zeep-orbit.realtime.validate" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -69,6 +70,21 @@ spec:
             {{- with .Values.database.maxConns }}
             - name: DB_MAX_CONNS
               value: {{ . | quote }}
+            {{- end }}
+            {{- if .Values.realtime.enabled }}
+            - name: REALTIME_ENABLED
+              value: "true"
+            {{- with .Values.realtime.trustedProxyHops }}
+            - name: REALTIME_TRUSTED_PROXY_HOPS
+              value: {{ . | quote }}
+            {{- end }}
+            {{- with .Values.realtime.redis.existingSecret }}
+            - name: REALTIME_REDIS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ . | quote }}
+                  key: {{ $.Values.realtime.redis.secretKey | quote }}
+            {{- end }}
             {{- end }}
             {{- if .Values.builder.enabled }}
             - name: BUILDER_URL
